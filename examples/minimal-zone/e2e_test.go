@@ -1,0 +1,319 @@
+package main
+
+import (
+	"net"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tangfire/tickfire/protocol"
+	"github.com/tangfire/tickfire/transport"
+	"github.com/tangfire/tickfire/zone"
+)
+
+// bot is a minimal protocol client used by the example's acceptance test.
+type bot struct {
+	conn      *net.UDPConn
+	sessionID uint64
+	seq       uint32
+	mu        sync.Mutex
+	welcomes  []protocol.Welcome
+	rejects   []protocol.Reject
+	snapshots []protocol.Snapshot
+	events    []protocol.Event
+	closed    chan struct{}
+	once      sync.Once
+}
+
+func newBot(t testing.TB, addr *net.UDPAddr) *bot {
+	t.Helper()
+	conn, err := net.DialUDP("udp", nil, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &bot{conn: conn, closed: make(chan struct{})}
+	go b.recvLoop()
+	t.Cleanup(func() {
+		b.once.Do(func() { close(b.closed); conn.Close() })
+	})
+	return b
+}
+
+func (b *bot) recvLoop() {
+	buf := make([]byte, 2048)
+	for {
+		select {
+		case <-b.closed:
+			return
+		default:
+		}
+		_ = b.conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+		n, err := b.conn.Read(buf)
+		if err != nil {
+			continue
+		}
+		hdr, err := protocol.DecodeHeader(buf[:n])
+		if err != nil {
+			continue
+		}
+		b.mu.Lock()
+		switch hdr.Type {
+		case protocol.MsgWelcome:
+			if _, w, err := protocol.DecodeWelcome(buf[:n]); err == nil {
+				b.sessionID = hdr.SessionID
+				b.welcomes = append(b.welcomes, w)
+			}
+		case protocol.MsgReject:
+			if _, r, err := protocol.DecodeReject(buf[:n]); err == nil {
+				b.rejects = append(b.rejects, r)
+			}
+		case protocol.MsgSnapshot:
+			if _, s, err := protocol.DecodeSnapshot(buf[:n]); err == nil {
+				b.snapshots = append(b.snapshots, s)
+			}
+		case protocol.MsgEvent:
+			if _, e, err := protocol.DecodeEvent(buf[:n]); err == nil {
+				b.events = append(b.events, e)
+			}
+		}
+		b.mu.Unlock()
+	}
+}
+
+func (b *bot) nextHeader(t uint8) protocol.Header {
+	b.seq++
+	return protocol.Header{
+		Magic: protocol.Magic, Version: protocol.Version, Type: t,
+		SessionID: b.sessionID, Sequence: b.seq,
+	}
+}
+
+func (b *bot) send(data []byte) error {
+	_, err := b.conn.Write(data)
+	return err
+}
+
+func (b *bot) auth(ticket string) error {
+	data, err := protocol.EncodeAuth(b.nextHeader(protocol.MsgAuth), protocol.Auth{
+		Ticket: []byte(ticket), ClientNonce: uint64(b.seq),
+	})
+	if err != nil {
+		return err
+	}
+	return b.send(data)
+}
+
+func (b *bot) waitWelcome(timeout time.Duration) (protocol.Welcome, error) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		b.mu.Lock()
+		if len(b.welcomes) > 0 {
+			w := b.welcomes[0]
+			b.mu.Unlock()
+			return w, nil
+		}
+		if len(b.rejects) > 0 {
+			r := b.rejects[0]
+			b.mu.Unlock()
+			return protocol.Welcome{}, &rejectErr{r}
+		}
+		b.mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+	}
+	return protocol.Welcome{}, errTimeout("welcome")
+}
+
+type rejectErr struct{ r protocol.Reject }
+
+func (e *rejectErr) Error() string { return "rejected" }
+
+type timeoutErr struct{ what string }
+
+func (e *timeoutErr) Error() string { return "timeout waiting for " + e.what }
+func errTimeout(what string) error  { return &timeoutErr{what} }
+
+func (b *bot) waitEvent(kind uint8, timeout time.Duration) (protocol.Event, error) {
+	deadline := time.Now().Add(timeout)
+	seen := 0
+	for time.Now().Before(deadline) {
+		b.mu.Lock()
+		for ; seen < len(b.events); seen++ {
+			if b.events[seen].Kind == kind {
+				e := b.events[seen]
+				b.mu.Unlock()
+				return e, nil
+			}
+		}
+		b.mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+	}
+	return protocol.Event{}, errTimeout("event")
+}
+
+func (b *bot) latestSnapshot() (protocol.Snapshot, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.snapshots) == 0 {
+		return protocol.Snapshot{}, false
+	}
+	return b.snapshots[len(b.snapshots)-1], true
+}
+
+func (b *bot) snapshotCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.snapshots)
+}
+
+// TestMinimalZoneTwoClients is the example's acceptance test: two clients
+// join over real UDP, move, observe each other and leave — the same protocol
+// paths the Eldmark adapter uses, with an unrelated game underneath.
+func TestMinimalZoneTwoClients(t *testing.T) {
+	tx, err := transport.ListenUDP("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics := zone.NewMetrics()
+	actor := zone.NewActor(zone.Config{
+		ZoneID:   "minimal",
+		TickRate: 60,
+		Verifier: devVerifier{zoneID: "minimal"},
+		Metrics:  metrics,
+	}, NewMoverGame(), tx)
+	stop := make(chan struct{})
+	go zone.ReadLoop(tx, actor, stop)
+	go actor.Run(stop)
+	t.Cleanup(func() { close(stop); tx.Close() })
+
+	a := newBot(t, tx.LocalAddr())
+	b := newBot(t, tx.LocalAddr())
+
+	// Join.
+	if err := a.auth("dev:Ana"); err != nil {
+		t.Fatal(err)
+	}
+	wa, err := a.waitWelcome(2 * time.Second)
+	if err != nil {
+		t.Fatalf("Ana welcome: %v", err)
+	}
+	if err := a.send(mustReady(a)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.waitEvent(protocol.EventSpawn, 2*time.Second); err != nil {
+		t.Fatalf("Ana spawn: %v", err)
+	}
+
+	if err := b.auth("dev:Boris"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.waitWelcome(2 * time.Second); err != nil {
+		t.Fatalf("Boris welcome: %v", err)
+	}
+	if err := b.send(mustReady(b)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.waitEvent(protocol.EventSpawn, 2*time.Second); err != nil {
+		t.Fatalf("Boris spawn: %v", err)
+	}
+
+	// A rejected ticket must be refused.
+	bad := newBot(t, tx.LocalAddr())
+	if err := bad.auth("nope"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bad.waitWelcome(2 * time.Second); err == nil {
+		t.Fatal("invalid ticket accepted")
+	}
+	bad.mu.Lock()
+	badRejects := len(bad.rejects)
+	bad.mu.Unlock()
+	if badRejects != 1 {
+		t.Fatal("invalid ticket got no explicit REJECT")
+	}
+
+	// Move Ana forward for ~0.5 s (one batch per snapshot, just in time).
+	start, ok := a.latestSnapshot()
+	if !ok {
+		t.Fatal("no first snapshot")
+	}
+	zBefore := start.Own.Z
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		snap, ok := a.latestSnapshot()
+		if !ok {
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		tick := snap.ServerTick + 1
+		data, err := protocol.EncodeInputBatch(a.nextHeader(protocol.MsgInputBatch), protocol.InputBatch{
+			Inputs: []protocol.Input{{Tick: tick, MoveY: 127}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.send(data); err != nil {
+			t.Fatal(err)
+		}
+		waitFor := a.snapshotCount()
+		for time.Now().Before(deadline) && a.snapshotCount() <= waitFor {
+			time.Sleep(3 * time.Millisecond)
+		}
+	}
+	after, _ := a.latestSnapshot()
+	if after.Own.Z >= zBefore-0.3 {
+		t.Fatalf("no movement: z %f -> %f", zBefore, after.Own.Z)
+	}
+	if after.InputAckTick < start.ServerTick {
+		t.Fatalf("input ack stuck: %d", after.InputAckTick)
+	}
+
+	// Boris sees Ana's dot in its entity records at a moved position.
+	deadline = time.Now().Add(2 * time.Second)
+	sawAna := false
+	for time.Now().Before(deadline) {
+		snap, ok := b.latestSnapshot()
+		if ok {
+			for _, e := range snap.Entities {
+				if e.Z < -0.3 {
+					sawAna = true
+				}
+			}
+		}
+		if sawAna {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !sawAna {
+		t.Fatal("Boris never saw Ana's dot move")
+	}
+
+	// Ana leaves; Boris receives the despawn event.
+	leave, err := protocol.EncodeLeave(a.nextHeader(protocol.MsgLeave))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.send(leave); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.waitEvent(protocol.EventDespawn, 2*time.Second); err != nil {
+		t.Fatalf("Boris did not see the despawn: %v", err)
+	}
+
+	rep := metrics.Snapshot(16 * time.Millisecond)
+	if rep.AuthAccepted != 2 || rep.AuthRejected != 1 || rep.SnapshotsSent == 0 {
+		t.Fatalf("metrics wrong: auth_ok=%d auth_rej=%d snapshots=%d",
+			rep.AuthAccepted, rep.AuthRejected, rep.SnapshotsSent)
+	}
+	t.Logf("minimal-zone ok: ticks=%d snapshots=%d events=%d inputs=%d",
+		rep.Ticks, rep.SnapshotsSent, rep.EventsSent, rep.InputsAccepted)
+	_ = wa
+}
+
+func mustReady(b *bot) []byte {
+	data, err := protocol.EncodeReady(b.nextHeader(protocol.MsgReady))
+	if err != nil {
+		panic(err)
+	}
+	return data
+}
