@@ -1,5 +1,7 @@
 # TickFire
 
+**Go Dedicated Zone Runtime for Multiplayer Action Games**
+
 这是求职项目一，名称是 TickFire，目标是整理一个可复用的 Go 实时 Zone server 基础框架。仓库名 tickfire 与作品名配套，减少与通用 GoZone/ZoneFramework 项目重名的概率。
 
 ## 目标能力
