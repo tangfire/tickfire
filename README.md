@@ -1,22 +1,49 @@
-# TickFire
+# TickFire: Go Dedicated Zone Runtime
 
-**Go Dedicated Zone Runtime for Multiplayer Action Games**
+求职项目一。可复用的 Go 专用 Zone server 运行时，面向高频实时动作游戏的权威模拟职责：
+UDP transport、版本化二进制协议、单写者 Zone actor、固定 Tick、有界输入队列、快照/可靠事件、
+metrics 与测试工具。账号、匹配、社交、存档不在此框架内——那是 Nakama 的职责
+（见 FRAMEWORK_CHOICES.md）。
 
-这是求职项目一，名称是 TickFire，目标是整理一个可复用的 Go 实时 Zone server 基础框架。仓库名 tickfire 与作品名配套，减少与通用 GoZone/ZoneFramework 项目重名的概率。
+代码从 Eldmark Online（项目二）的真实移动/攻击链路中抽取，通过两个独立使用者验证接口：
+`examples/minimal-zone`（本仓库示例）与 `eldmark-online/go-zone-server`（Eldmark 玩法适配）。
 
-## 目标能力
+## 构建与测试
 
-- 可替换的实时传输接口和 packet codec。
-- Zone lifecycle、每 Zone 固定 Tick/actor、session 与输入队列。
-- authoritative 状态、snapshot/event builder 和客户端输入校验。
-- rate limit、backpressure、heartbeat、disconnect/reconnect hooks。
-- metrics、日志、测试客户端、网络扰动与负载测试。
+```bash
+go build ./...
+go test ./...            # protocol/zone 单测 + minimal-zone 双客户端 UDP 端到端
+go test -run TestMinimalZoneTwoClients -v ./examples/minimal-zone/
+```
 
-框架从 Eldmark 实际迁移用例中抽取，优先避免过早抽象。不承诺无缝 MMO 分片、完整物理引擎、账号系统或商城。它针对 Zone 内高频权威模拟，不是全功能后端，不能笼统宣称比 Nakama 更强。
+## 运行示例
 
-## 当前状态
+```bash
+go run ./examples/minimal-zone -addr 127.0.0.1:24702 -zone minimal
+# 另开终端取票验证（示例使用 dev:<name> 形式的开发票据）：
+# 客户端以 CLIENT_AUTH(ticket="dev:Ana") 入区；协议见 go-zone-server 与根目录 PROTOCOL.md
+```
 
-尚未开始编码。先完成 eldmark-online 的端到端 Zone vertical slice，随后将稳定可复用部分抽取回本项目。之后单独增加 framework unit/integration tests 和一个最小示例 server。
+## 结构
 
+| 包 | 职责 |
+|---|---|
+| `transport/` | Datagram transport 接口 + 标准库 UDP 实现（含收发计数） |
+| `protocol/` | 26 字节小端 header、AUTH/WELCOME/INPUT/SNAPSHOT/EVENT/READY/LEAVE/PING 编解码、畸形输入拒绝、黄金向量测试 |
+| `zone/` | 单写者 actor（固定 Tick 顺序：控制→输入→模拟→事件→快照→重传→清理）、有界输入队列（窗口/去重/替代）、latest-wins 邮箱、有界追赶调度器、per-session 事件重传+ack、metrics（tick 分位数、时钟粒度样本单列） |
+| `zone.Game` | 游戏适配接口（Join/Leave/Step/DrainEvents/OwnState/EntityRecords）；`zone.TicketVerifier` 为进区票据验签接口 |
+| `examples/minimal-zone` | 第二个使用者：移动圆点示例 + 双客户端真实 UDP 验收测试 |
 
+## 职责边界（诚实声明）
 
+- 只在「Zone 内高频权威模拟」这一职责上针对动作游戏设计；不宣称整体优于 Nakama，
+  也不宣称未经同机同玩法 benchmark 验证的性能优势。
+- 不含账号/匹配/社交/存档、AOI 兴趣管理、无缝大世界切区、物理引擎。
+- 可靠事件用「有界重传 + ack」，不实现通用可靠 UDP/拥塞控制/加密。
+- 空载 tick 工作时长可能低于主机时钟粒度（本机约 0.1–1ms），metrics 以
+  `tick_zero_samples` 单列，percentile 只统计非零样本。
+
+## 来源
+
+- 设计与实现源自本工作区 Eldmark 迁移项目（eldmark-original 上游为 MIT/自有许可，见其 LICENSE）。
+- 协议布局遵循 IMPLEMENTATION_BLUEPRINT.md B4；接口边界遵循 B5。
