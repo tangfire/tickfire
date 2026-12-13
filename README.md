@@ -1,6 +1,6 @@
-# TickForge
+# TickFire
 
-这是求职项目一，名称是 TickForge，目标是整理一个可复用的 Go 实时 Zone server 基础框架。仓库名 tickforge 与作品名配套，减少与通用 GoZone/ZoneFramework 项目重名的概率。
+这是求职项目一，名称是 TickFire，目标是整理一个可复用的 Go 实时 Zone server 基础框架。仓库名 tickfire 与作品名配套，减少与通用 GoZone/ZoneFramework 项目重名的概率。
 
 ## 目标能力
 
@@ -15,5 +15,6 @@
 ## 当前状态
 
 尚未开始编码。先完成 eldmark-online 的端到端 Zone vertical slice，随后将稳定可复用部分抽取回本项目。之后单独增加 framework unit/integration tests 和一个最小示例 server。
+
 
 
