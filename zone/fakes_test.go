@@ -90,6 +90,9 @@ type fakeGame struct {
 	lastTick      uint32
 	// lastInputs records the input each entity was last stepped with.
 	lastInputs map[EntityID]protocol.Input
+	// records, when non-nil, replaces the default single-candidate record
+	// list (set before Start; read under mu by the actor goroutine).
+	records []protocol.EntityRecord
 }
 
 func newFakeGame(l *orderLog) *fakeGame {
@@ -161,6 +164,9 @@ func (g *fakeGame) EntityRecords(e EntityID) []protocol.EntityRecord {
 	defer g.mu.Unlock()
 	if !g.joined[e] {
 		return nil
+	}
+	if g.records != nil {
+		return append([]protocol.EntityRecord(nil), g.records...)
 	}
 	return []protocol.EntityRecord{{NetID: 99}}
 }
@@ -239,6 +245,21 @@ func (f *fakeTransport) snapshots() []protocol.Snapshot {
 		if _, snap, err := protocol.DecodeSnapshot(data); err == nil {
 			out = append(out, snap)
 		}
+	}
+	return out
+}
+
+// snapshotSizes returns the wire length of every SNAPSHOT datagram.
+func (f *fakeTransport) snapshotSizes() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []int
+	for _, data := range f.raw {
+		hdr, err := protocol.DecodeHeader(data)
+		if err != nil || hdr.Type != protocol.MsgSnapshot {
+			continue
+		}
+		out = append(out, len(data))
 	}
 	return out
 }
