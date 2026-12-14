@@ -41,7 +41,7 @@ go run ./examples/projectile-arena -addr 127.0.0.1:24705 -zone arena
 | `zone/` | 单写者 actor（固定 Tick 顺序：控制→输入→模拟→事件→快照→重传→清理）、有界输入队列（窗口/去重/替代）、latest-wins 邮箱 + 关键/普通双控制队列、有界追赶调度器、per-session 事件重传+ack、metrics（tick 分位数、时钟粒度样本单列、per-client 流量） |
 | `zone.Runner` | 每 Zone 启动/停止/join：`Start` 拉起 actor+reader，`Stop` 幂等地关 transport 并等待两者退出（端口释放）；`Actor.Done` 覆盖正常停止与 fatal 错误 |
 | `zone.Manager` | 多 Zone 注册表：`StartZone/Zone/ZoneIDs/StopZone/StopAll/DrainZone`；graceful drain 拒新 join、超时强停 |
-| `zone.VisibilityPolicy` | 快照可见性钩子（默认 `AllVisible`，按 recipient 过滤 EntityRecords；网格 AOI 属后续） |
+| `zone.VisibilityPolicy` | 快照可见性钩子：默认 `AllVisible`；`GridAOI`（aoi.go）为方格 AOI——游戏侧注入 `PositionProvider` 提供坐标（DR-004），进入/离开与 spawn/despawn 跟随 provider，无跨 tick 缓存 |
 | `zone.hooks` | `PersistenceHook`（会话起止通知，接在 actor 上）、`ZoneAllocator`/`StaticAllocator`（控制面分配接缝，v1 不进 actor 调用链，见 architecture/DECISIONS.md DR-003） |
 | `zone.Game` | 游戏适配接口（Join/Leave/Step/DrainEvents/OwnState/EntityRecords）；`zone.AdmissionVerifier`（原 TicketVerifier，弃用别名保留至 v1.0）为进区验签接口 |
 | `testkit/netsim` | 传输扰动包装器：可复现的延迟（RTT/2 ± 抖动）、丢包、重复（固定种子），双方向计数供测试断言 |
@@ -82,8 +82,9 @@ go run ./examples/projectile-arena -addr 127.0.0.1:24705 -zone arena
 
 - 只在「Zone 内高频权威模拟」这一职责上针对动作游戏设计；不宣称整体优于 Nakama，
   也不宣称未经同机同玩法 benchmark 验证的性能优势。
-- 不含账号/匹配/社交/存档、网格 AOI 实现（只有 VisibilityPolicy 钩子）、无缝
-  大世界切区、物理引擎。
+- 不含账号/匹配/社交/存档、无缝大世界切区、物理引擎。AOI 只有实例房规模的
+  最小 `GridAOI`（每次 Filter 重建 cell 桶，无进入/离开事件通知与持久化空间
+  索引），开放大世界的空间划分仍属游戏侧。
 - 可靠事件用「有界重传 + ack」，不实现通用可靠 UDP/拥塞控制/加密。
 - 空载 tick 工作时长可能低于主机时钟粒度（本机约 0.1–1ms），metrics 以
   `tick_zero_samples` 单列，percentile 只统计非零样本。

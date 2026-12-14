@@ -123,6 +123,29 @@ GOOS=linux|windows|darwin go build ./...    # 三平台通过
 - 其余仍开放：单 socket session router、drain NOTICE、网格 AOI（下一阶段）、
   `-race` 本机环境（已由 CI 承担）。
 
+## 0d. Phase B AOI 网格记录（2026-12-14，分支 v1/aoi-grid）
+
+| 项 | 提交 | 代码文件 | 测试 |
+|---|---|---|---|
+| 最小网格 AOI（合同 §8 迭代第 3 步） | `881329d` + 本节文档提交 | `zone/aoi.go`（`GridAOI` + `PositionProvider` + `NewGridAOI`：cell 桶 → 视野方格 cell 扫描 → 精确判定，每次 Filter 重建、无跨 tick 状态）、`zone/fakes_test.go`（fakeGame.records、fakeTransport.snapshotSizes） | `zone/aoi_test.go` 4 项：①进入/离开可见集（跨界往返）②spawn/despawn（范围内生成可见、消失即隐藏、超范围生成不显示）③可见玩家数（5 中 3 在范围内恰返回 3、recipient 消失→nil）④zone 集成：同一世界跑 AllVisible vs GridAOI——网格快照恰为 [90,91,92] 三条记录，**最大快照 144B < 全可见最小 204B**（3×20B 记录差；字节数与玩家数量都在真实 wire 上断言） |
+
+**决策**：DR-004（architecture/DECISIONS.md）——`Filter` 保持 IDs-only，
+坐标由游戏侧 `PositionProvider` 注入；`AllVisible` 默认与接口签名零破坏，
+eldmark 与两个 example 零改动。局限已记录：实例房规模（每次重建桶）、
+无进入/离开事件通知（合同 §8 后续步骤）。
+
+**Phase B 门禁命令与结果（2026-12-14）**：
+
+```bash
+cd tickfire
+gofmt 内容检查（CR 不敏感 diff）            # 无真实差异
+go vet ./...                                # 通过
+go test -count=1 -v ./...                   # 72 PASS / 0 FAIL（Phase A 的 68 + AOI 4）
+GOOS=linux|windows|darwin go build ./...    # 三平台通过
+# 兼容：eldmark-online/go-zone-server go vet ./... && go build ./... 通过（纯新增 API）
+```
+
+## 1. 逐项审计
 
 ### 1.1 Zone/transport 生命周期与组件边界（合同 §2、§3）
 

@@ -23,6 +23,7 @@ TickFire v1 的规范性架构合同见 TICKFIRE_ARCHITECTURE.md。本文件的�
         session.go               # session/address/流量与速率窗口
         input_queue.go           # bounded tick input queue + neutral-input policy
         visibility.go            # VisibilityPolicy（默认 all-visible）
+        aoi.go                   # GridAOI 方格 AOI（PositionProvider 注入坐标）
         hooks.go                 # PersistenceHook / ZoneAllocator 最小接口
         metrics.go               # tick分位数/计数/per-client 流量
       testkit/

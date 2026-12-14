@@ -41,3 +41,21 @@
   实际接入 actor（handleReady/removeSession，nil 为无操作）。
 - 兼容方案：纯新增，无破坏。
 - 影响面：zone/hooks.go、zone/hooks_test.go、README 扩展指南。
+
+## DR-004 AOI 网格的接口形态（2026-12-14，resolved）
+
+- 背景：合同 §8 迭代顺序要求在 VisibilityPolicy 之后实现网格/区域 AOI；
+  现行 `VisibilityPolicy.Filter` 只传 entity id（P1 定稿），网格判定需要
+  坐标。两条路：a) 改签名为传 `[]EntityRecord`（破坏刚定稿的接口）；
+  b) 由游戏侧注入 `PositionProvider`，策略通过回调取坐标。
+- 决策：**b) —— `GridAOI` 实现 `VisibilityPolicy`，构造时注入
+  `PositionProvider`（zone/aoi.go）**。理由：框架不携带世界知识（合同 §3
+  依赖规则），坐标属于游戏状态、actor 不读实体位置；每次 Filter 重建
+  cell 桶意味着没有共享可变网格状态——spawn/despawn 天然正确、无并发
+  更新问题；P1 刚定稿的接口零破坏。
+- 兼容方案：纯新增（`NewGridAOI` + `PositionProvider`），`AllVisible`
+  默认与 Filter 签名不变；eldmark 与两个 example 零改动。
+- 影响面：zone/aoi.go、zone/aoi_test.go、README、DEVELOPMENT_BLUEPRINT。
+- 局限（随实现记录）：cell 桶每次 Filter 重建（O(candidates)），定位是
+  实例房/小房间规模；大世界的持久化空间索引、进入/离开可见集的事件
+  通知（spawn/despawn 消息化）属合同 §8 迭代顺序的后续步骤。
