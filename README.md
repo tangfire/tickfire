@@ -42,7 +42,7 @@ go run ./examples/projectile-arena -addr 127.0.0.1:24705 -zone arena
 | `zone.Runner` | 每 Zone 启动/停止/join：`Start` 拉起 actor+reader，`Stop` 幂等地关 transport 并等待两者退出（端口释放）；`Actor.Done` 覆盖正常停止与 fatal 错误 |
 | `zone.Manager` | 多 Zone 注册表：`StartZone/Zone/ZoneIDs/StopZone/StopAll/DrainZone`；graceful drain 拒新 join、超时强停 |
 | `zone.VisibilityPolicy` | 快照可见性钩子（默认 `AllVisible`，按 recipient 过滤 EntityRecords；网格 AOI 属后续） |
-| `zone.Game` | 游戏适配接口（Join/Leave/Step/DrainEvents/OwnState/EntityRecords）；`zone.TicketVerifier` 为进区票据验签接口 |
+| `zone.Game` | 游戏适配接口（Join/Leave/Step/DrainEvents/OwnState/EntityRecords）；`zone.AdmissionVerifier`（原 TicketVerifier，弃用别名保留至 v1.0）为进区验签接口 |
 | `testkit/netsim` | 传输扰动包装器：可复现的延迟（RTT/2 ± 抖动）、丢包、重复（固定种子），双方向计数供测试断言 |
 | `examples/minimal-zone` | 第二个使用者：移动圆点 + 双客户端 UDP 验收（含扰动链路）+ 30/60Hz 压测 |
 | `examples/projectile-arena` | 第三个使用者：服务器权威投射物竞技场，单元测试 + 双 bot UDP 对战验收 |

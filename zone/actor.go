@@ -46,7 +46,7 @@ type Config struct {
 	ZoneID      string
 	TickRate    int
 	MaxSessions int
-	Verifier    TicketVerifier
+	Verifier    AdmissionVerifier
 	Metrics     *Metrics
 	Logger      *slog.Logger
 	// Visibility filters snapshot entities per recipient (nil = AllVisible).
@@ -201,8 +201,8 @@ func (a *Actor) Run(stop <-chan struct{}) {
 }
 
 // safeStep runs one tick behind a recover boundary. Every Game call (Join,
-// Leave, Step, DrainEvents, OwnState, EntityRecords) and the ticket verifier
-// run inside step, so one recover classifies all adapter failures as fatal:
+// Leave, Step, DrainEvents, OwnState, EntityRecords) and the admission
+// verifier run inside step, so one recover classifies all adapter failures as fatal:
 // the panic is counted in metrics.AdapterPanics and converted to an error
 // carrying the stack. Input rejections and game data refusals are NOT panics
 // — they stay on their existing metric paths.

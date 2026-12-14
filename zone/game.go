@@ -21,7 +21,7 @@ type RewindParams struct {
 	TypicalLead int32
 }
 
-// Identity is the verified join identity produced by the ticket verifier.
+// Identity is the verified join identity produced by the admission verifier.
 type Identity struct {
 	UserID        string
 	CharacterID   string
@@ -29,11 +29,18 @@ type Identity struct {
 	ZoneID        string
 }
 
-// TicketVerifier validates a join ticket. On failure it returns a
-// protocol.Reject* code for the client and a descriptive error for the log.
-type TicketVerifier interface {
+// AdmissionVerifier validates a join request (contract section 7). On
+// failure it returns a protocol.Reject* code for the client and a
+// descriptive error for the log.
+type AdmissionVerifier interface {
 	Verify(ticket string, now time.Time) (Identity, uint8, error)
 }
+
+// TicketVerifier is the historical name for AdmissionVerifier, kept as an
+// alias so existing adapters compile unchanged.
+//
+// Deprecated: use AdmissionVerifier. The alias is removed in v1.0.
+type TicketVerifier = AdmissionVerifier
 
 // Game is the simulation adapter a zone actor drives (blueprint B5). The actor
 // owns transport, sessions, input queues, sequencing and the tick schedule;
