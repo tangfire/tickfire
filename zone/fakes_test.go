@@ -88,6 +88,8 @@ type fakeGame struct {
 	nextID        EntityID
 	emitNext      bool
 	lastTick      uint32
+	// lastInputs records the input each entity was last stepped with.
+	lastInputs map[EntityID]protocol.Input
 }
 
 func newFakeGame(l *orderLog) *fakeGame {
@@ -96,6 +98,7 @@ func newFakeGame(l *orderLog) *fakeGame {
 		stepsByTick:   map[uint32]int{},
 		inputConsumed: map[uint32]int{},
 		joined:        map[EntityID]bool{},
+		lastInputs:    map[EntityID]protocol.Input{},
 		nextID:        7,
 	}
 }
@@ -128,8 +131,9 @@ func (g *fakeGame) Step(tick uint32, in map[EntityID]protocol.Input, rw map[Enti
 	g.lastTick = tick
 	g.stepsByTick[tick]++
 	g.log.add(fmt.Sprintf("step %d", tick))
-	for _, input := range in {
+	for id, input := range in {
 		g.inputConsumed[input.Tick]++
+		g.lastInputs[id] = input
 		g.log.add(fmt.Sprintf("input %d", input.Tick))
 	}
 }

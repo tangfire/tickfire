@@ -51,6 +51,9 @@ type Config struct {
 	Logger      *slog.Logger
 	// Visibility filters snapshot entities per recipient (nil = AllVisible).
 	Visibility VisibilityPolicy
+	// NeutralInput synthesizes substitute inputs for silent ticks
+	// (nil = DefaultNeutralInput).
+	NeutralInput NeutralInputPolicy
 	// Persistence receives session start/end notifications (nil = none).
 	Persistence PersistenceHook
 }
@@ -416,6 +419,7 @@ func (a *Actor) handleReady(id uint64, tick uint32) {
 	}
 	s.EntityID = entity
 	s.Queue = NewInputQueue()
+	s.Queue.SetNeutralPolicy(a.cfg.NeutralInput)
 	s.Queue.Reset(tick, protocol.Input{Tick: tick})
 	s.State = StateInWorld
 	s.ReadyTick = tick

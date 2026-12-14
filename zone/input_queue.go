@@ -47,9 +47,37 @@ type inputSlot struct {
 	lead        int32
 }
 
+// NeutralInputPolicy synthesizes the input applied on ticks where the
+// client sent nothing (contract section 4: "neutral-input policy"). The
+// queue owns two fields regardless of the policy: it sets the returned
+// input's Tick and always marks it with BtnSubstitut (a wire-level fact —
+// the client must be able to tell synthesized inputs from real ones).
+type NeutralInputPolicy interface {
+	// Neutral returns the input applied on tick. last is the previously
+	// applied input; silentTicks counts ticks since the last real input.
+	Neutral(last protocol.Input, tick uint32, silentTicks uint32) protocol.Input
+}
+
+// DefaultNeutralInput reproduces the historical substitute behavior: repeat
+// the last applied input and, after RepeatMoveTicks without a real input,
+// zero the movement so a client that left silently stands still.
+type DefaultNeutralInput struct{}
+
+// Neutral implements NeutralInputPolicy.
+func (DefaultNeutralInput) Neutral(last protocol.Input, _ uint32, silentTicks uint32) protocol.Input {
+	in := last
+	if silentTicks > RepeatMoveTicks {
+		in.MoveX = 0
+		in.MoveY = 0
+	}
+	return in
+}
+
 // InputQueue is one player's bounded tick input queue.
 type InputQueue struct {
 	slots [InputCapacity]inputSlot
+
+	neutral NeutralInputPolicy
 
 	lastConsumed       uint32
 	lastRealTick       uint32
@@ -65,9 +93,19 @@ type InputQueue struct {
 	substitutions uint64
 }
 
-// NewInputQueue returns an empty queue; call Reset before use.
+// NewInputQueue returns an empty queue with the default neutral policy;
+// call Reset before use.
 func NewInputQueue() *InputQueue {
-	return &InputQueue{}
+	return &InputQueue{neutral: DefaultNeutralInput{}}
+}
+
+// SetNeutralPolicy installs the substitute-input policy (nil restores the
+// default). Call it before the queue is used.
+func (q *InputQueue) SetNeutralPolicy(p NeutralInputPolicy) {
+	if p == nil {
+		p = DefaultNeutralInput{}
+	}
+	q.neutral = p
 }
 
 // Reset prepares the queue for a player spawning at spawnTick with the given
@@ -148,13 +186,9 @@ func (q *InputQueue) Take(tick uint32) protocol.Input {
 		q.lastRealViewOffset = s.viewOffsetQ
 		q.lastRealLead = s.lead
 	} else {
-		in = q.lastApplied
+		in = q.neutral.Neutral(q.lastApplied, tick, tick-q.lastRealTick)
 		in.Tick = tick
 		in.Buttons |= protocol.BtnSubstitut
-		if tick-q.lastRealTick > RepeatMoveTicks {
-			in.MoveX = 0
-			in.MoveY = 0
-		}
 		*s = inputSlot{tick: tick, state: slotSubstituted, input: in}
 		q.substitutions++
 	}
