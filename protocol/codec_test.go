@@ -229,3 +229,113 @@ func TestValidButtonsMask(t *testing.T) {
 		t.Fatalf("ValidButtons changed: %#x", ValidButtons)
 	}
 }
+
+// TestSequenceWraparoundRoundTrip pins every u32 sequence/tick field at the
+// 32-bit wraparound boundary (contract section 12, layer 1): encode and
+// decode must be exact at MaxUint32, with little-endian layout, so a long
+// session crossing the wrap cannot corrupt the wire.
+func TestSequenceWraparoundRoundTrip(t *testing.T) {
+	max := uint32(math.MaxUint32)
+
+	// Header: sequence/ack/ackBits at the boundary, golden byte layout.
+	h := sampleHeader(MsgPing)
+	h.Sequence, h.Ack, h.AckBits = max, max, max
+	b, err := EncodePing(h, Ping{ClientTime: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(b[14:26], []byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}) {
+		t.Fatalf("seq/ack/ackBits bytes at wrap: %x", b[14:26])
+	}
+	got, _, err := DecodePing(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Sequence != max || got.Ack != max || got.AckBits != max {
+		t.Fatalf("header wrap mismatch: %+v", got)
+	}
+
+	// InputBatch: snapshot ack and input ticks.
+	ib := InputBatch{
+		AckSnapshotTick: max,
+		Inputs:          []Input{{Tick: max, MoveX: 1}, {Tick: 0}},
+	}
+	b, err = EncodeInputBatch(sampleHeader(MsgInputBatch), ib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, decIB, err := DecodeInputBatch(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decIB.AckSnapshotTick != max || decIB.Inputs[0].Tick != max || decIB.Inputs[1].Tick != 0 {
+		t.Fatalf("input batch wrap mismatch: %+v", decIB)
+	}
+
+	// Snapshot: server/ack ticks plus the own-state tick fields.
+	s := Snapshot{
+		ServerTick:   max,
+		InputAckTick: max,
+		Own:          OwnState{ActionTick: max, RespawnTick: max},
+	}
+	b, err = EncodeSnapshot(sampleHeader(MsgSnapshot), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, decS, err := DecodeSnapshot(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decS.ServerTick != max || decS.InputAckTick != max ||
+		decS.Own.ActionTick != max || decS.Own.RespawnTick != max {
+		t.Fatalf("snapshot wrap mismatch: %+v", decS)
+	}
+
+	// Event / EventAck: the per-session reliable sequence at the boundary.
+	b, err = EncodeEvent(sampleHeader(MsgEvent), Event{Seq: max, Tick: max, Kind: EventHit, Target: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, decE, err := DecodeEvent(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decE.Seq != max || decE.Tick != max {
+		t.Fatalf("event wrap mismatch: %+v", decE)
+	}
+	b, err = EncodeEventAck(sampleHeader(MsgEventAck), EventAck{Seq: max})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, decA, err := DecodeEventAck(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decA.Seq != max {
+		t.Fatalf("event ack wrap mismatch: %+v", decA)
+	}
+
+	// Welcome / Pong: server tick fields.
+	b, err = EncodeWelcome(sampleHeader(MsgWelcome), Welcome{ServerTick: max, ZoneID: "z", Name: "n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, decW, err := DecodeWelcome(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decW.ServerTick != max {
+		t.Fatalf("welcome wrap mismatch: %+v", decW)
+	}
+	b, err = EncodePong(sampleHeader(MsgPong), Pong{ServerTick: max})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, decP, err := DecodePong(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decP.ServerTick != max {
+		t.Fatalf("pong wrap mismatch: %+v", decP)
+	}
+}
