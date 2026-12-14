@@ -11,6 +11,38 @@
 **missing**（未实现）/ **conflict**（代码与规范冲突，需决策，不允许静默选边）。
 本轮只记录差距与修复任务，不重写框架。
 
+## 0. P0 修复记录（2026-12-14，分支 v1/framework-audit）
+
+四条 P0 全部完成并推送；下文 §1 表格保留审计时点的原始状态，以本节为准。
+
+| P0 | 提交 | 代码文件 | 测试 |
+|---|---|---|---|
+| 1. 关闭/goroutine join | `d8dcabb` | `zone/runner.go`（新增 Runner：Start/Stop/join）、`examples/minimal-zone/main.go`（改用 Runner） | `zone/runner_test.go`：Stop 后 goroutine 回基线+端口可重绑、并发/重复 Stop 幂等、零流量阻塞 reader 时 Stop≤2s 返回 |
+| 2. control 队列满载策略 | `34de8d8` | `zone/actor.go`（criticalCh 独立有界队列 AUTH/READY/LEAVE、每 tick 先排空 critical、pushControl 按类型计数+定义回退；删除“>75% 即计 drop”的误计）、`zone/metrics.go`（`ControlDropsCritical`） | `zone/control_queue_test.go`：按类型溢出计数、critical 不被普通积压饿死、READY 丢失→LoadingTimeout 兜底不产生半创建 InWorld、深队列不再虚增 drop |
+| 3. adapter 错误边界 | `68225b0` | `zone/actor.go`（`safeStep` recover→`fatal zone error` 日志+栈、停止该 Zone tick 循环；`Done()` 信号）、`zone/metrics.go`（`AdapterPanics`）、`zone/runner.go`（watch Done→自动关停 reader/transport） | `zone/adapter_error_test.go`：panic 被恢复（进程存活）、AdapterPanics=1、goroutine 回基线、端口释放、Stop 仍可 join；Done 在正常 Stop 也关闭 |
+| 4. Tick 顺序与事件幂等 | `55c9209` | 测试专用 `zone/fakes_test.go`（fake transport 注入/记录+fake game 计数） | `zone/actor_order_test.go`：每 tick 恰一次 Step、Join 先于同 tick Step、step<drain<event send≤snapshot send（pendingForce 同 tick 快照）、输入恰消费一次、静默客户端每 tick 仍得 neutral 输入、重复 EVENT_ACK 只计一次且 DrainEvents 不重发、重复 READY/LEAVE 不重复结算 |
+
+**P0 门禁命令与结果（2026-12-14）**：
+
+```bash
+cd tickfire
+gofmt -l <新增/修改文件>          # 无输出（工作区其余文件为 autocrlf CRLF，仓库内容 LF）
+go vet ./...                      # 通过
+go test -count=1 ./...            # 36 PASS / 0 FAIL（zone22、protocol7、netsim4、minimal-zone3）
+GOOS=linux|windows|darwin GOARCH=amd64 go build ./...   # 三平台全部通过
+# 兼容性：eldmark-online/go-zone-server go vet ./... && go build ./... 通过（P0 均为增量 API）
+```
+
+### P0 后剩余的实现缺口（状态更新）
+
+- §1.1 Zone manager / 多 Zone runtime：**仍 missing** → P1（ZoneManager+graceful drain）。
+- §1.2 关闭：**covered**（Runner）；scheduler 单测**仍缺** → P1。
+- §1.3 队列：**covered**（按类型策略+回退+测试）；速率限制单测仍缺 → P1。
+- §1.4 错误分类：**partial→基本 covered**：panic=fatal 已定义并测试；"输入拒绝/game data error" 走既有 metrics，但 Game 接口仍无 error 返回值（记录为已知设计：v1 以 panic 边界+metrics 分类，接口 error 化属 breaking 变更，列入 v1 API 稳定化评估）。
+- §1.5 Tick 顺序：**covered**（fake 锁定）；neutral policy 仍为固定实现（接口化 → P2）。
+- §1.6 事件：**covered**（重传有界由 eldmark e2e 佐证、ACK 幂等+单次 drain 由框架测试锁定）。
+- §1.7 AOI、§1.8 per-client 字节、§1.9 负载30/60+CI+CHANGELOG、§1.10 allocator/PersistenceHook：**仍 missing/partial → P1/P2**。
+
 ## 1. 逐项审计
 
 ### 1.1 Zone/transport 生命周期与组件边界（合同 §2、§3）
@@ -132,7 +164,7 @@
 
 ## 3. 带优先级的修复任务（本轮只提交清单，不实施）
 
-### P0 —— v1 正确性与安全地基（先做）
+### P0 —— v1 正确性与安全地基（✅ 已完成，见 §0）
 
 1. **关闭与 goroutine join**：transport Close/stop 统一等待 reader+actor 退出（WaitGroup 或 err channel），`minimal-zone` 与 eldmark 的 main 改为先 stop 后 Close 并 join；新增 shutdown 测试（Close 后 goroutine 数归零、无泄漏、Read 返回 ErrClosed）。〔合同 §10；缺口1.2〕
 2. **ControlCommand 满策略**：按类型定义满载行为（READY 丢失→显式 reject/走 loading 超时兜底并测试；LEAVE 丢失→timeout 兜底；AUTH 丢失→客户端重试），补"control 满不泄漏 session"测试与 `ControlDrops` 分类型指标。〔合同 §4；缺口1.3〕
