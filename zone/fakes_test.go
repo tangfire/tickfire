@@ -172,6 +172,7 @@ type fakeTransport struct {
 	closed chan struct{}
 	once   sync.Once
 	sends  int
+	raw    [][]byte
 }
 
 func newFakeTransport(l *orderLog) *fakeTransport {
@@ -198,6 +199,7 @@ func (f *fakeTransport) Send(to transport.Addr, data []byte) error {
 	}
 	f.mu.Lock()
 	f.sends++
+	f.raw = append(f.raw, append([]byte(nil), data...))
 	f.mu.Unlock()
 	tick := uint32(0)
 	if f.nowTick != nil {
@@ -218,6 +220,23 @@ func (f *fakeTransport) sendCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.sends
+}
+
+// snapshots returns every SNAPSHOT datagram sent so far, decoded.
+func (f *fakeTransport) snapshots() []protocol.Snapshot {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []protocol.Snapshot
+	for _, data := range f.raw {
+		hdr, err := protocol.DecodeHeader(data)
+		if err != nil || hdr.Type != protocol.MsgSnapshot {
+			continue
+		}
+		if _, snap, err := protocol.DecodeSnapshot(data); err == nil {
+			out = append(out, snap)
+		}
+	}
+	return out
 }
 
 // acceptVerifier accepts any non-empty ticket (tests exercise the wiring,

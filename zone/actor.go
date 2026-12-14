@@ -48,6 +48,8 @@ type Config struct {
 	Verifier    TicketVerifier
 	Metrics     *Metrics
 	Logger      *slog.Logger
+	// Visibility filters snapshot entities per recipient (nil = AllVisible).
+	Visibility VisibilityPolicy
 }
 
 // ControlKind classifies messages handed from the reader to the actor.
@@ -131,6 +133,9 @@ func NewActor(cfg Config, game Game, tx transport.Transport) *Actor {
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
+	}
+	if cfg.Visibility == nil {
+		cfg.Visibility = AllVisible{}
 	}
 	interval := time.Second / time.Duration(cfg.TickRate)
 	return &Actor{
@@ -601,6 +606,37 @@ func (a *Actor) sendSnapshots(tick uint32) {
 	}
 }
 
+// filterVisible applies the zone's VisibilityPolicy to the adapter's
+// records. The default AllVisible returns the adapter slice untouched; any
+// other policy only narrows it (never invents entities).
+func (a *Actor) filterVisible(recipient EntityID, records []protocol.EntityRecord, tick uint32) []protocol.EntityRecord {
+	if len(records) == 0 {
+		return records
+	}
+	if _, ok := a.cfg.Visibility.(AllVisible); ok {
+		return records
+	}
+	candidates := make([]EntityID, len(records))
+	for i, r := range records {
+		candidates[i] = EntityID(r.NetID)
+	}
+	visible := a.cfg.Visibility.Filter(recipient, candidates, tick)
+	if len(visible) == len(records) {
+		return records
+	}
+	keep := make(map[EntityID]bool, len(visible))
+	for _, id := range visible {
+		keep[id] = true
+	}
+	out := make([]protocol.EntityRecord, 0, len(visible))
+	for _, r := range records {
+		if keep[EntityID(r.NetID)] {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func (a *Actor) sendSnapshot(s *Session, tick uint32) {
 	own, ok := a.game.OwnState(s.EntityID, tick)
 	if !ok {
@@ -614,7 +650,7 @@ func (a *Actor) sendSnapshot(s *Session, tick uint32) {
 		InputMargin:   s.Queue.PopMinLead(),
 		Substitutions: uint16(subs),
 		Own:           own,
-		Entities:      a.game.EntityRecords(s.EntityID),
+		Entities:      a.filterVisible(s.EntityID, a.game.EntityRecords(s.EntityID), tick),
 	}
 	data, err := protocol.EncodeSnapshot(a.header(protocol.MsgSnapshot, s), snap)
 	if err != nil {
