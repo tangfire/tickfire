@@ -51,6 +51,8 @@ type Config struct {
 	Logger      *slog.Logger
 	// Visibility filters snapshot entities per recipient (nil = AllVisible).
 	Visibility VisibilityPolicy
+	// Persistence receives session start/end notifications (nil = none).
+	Persistence PersistenceHook
 }
 
 // ControlKind classifies messages handed from the reader to the actor.
@@ -418,6 +420,9 @@ func (a *Actor) handleReady(id uint64, tick uint32) {
 	s.State = StateInWorld
 	s.ReadyTick = tick
 	a.pendingForce[s.ID] = true
+	if a.cfg.Persistence != nil {
+		a.cfg.Persistence.OnSessionStart(s.Identity, entity, tick)
+	}
 }
 
 func (a *Actor) handleLeave(id uint64, tick uint32) {
@@ -458,6 +463,9 @@ func (a *Actor) removeSession(s *Session, tick uint32, reason uint8, why string)
 		return
 	}
 	if s.State == StateInWorld {
+		if a.cfg.Persistence != nil {
+			a.cfg.Persistence.OnSessionEnd(s.Identity, s.EntityID, reason, tick)
+		}
 		a.game.Leave(s.EntityID, reason)
 	}
 	s.State = StateClosed
