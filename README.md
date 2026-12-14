@@ -12,8 +12,9 @@ metrics 与测试工具。账号、匹配、社交、存档不在此框架内—
 
 ```bash
 go build ./...
-go test ./...            # protocol/zone 单测 + minimal-zone 双客户端 UDP 端到端
+go test ./...            # protocol/zone 单测 + netsim 扰动 + minimal-zone UDP 端到端
 go test -run TestMinimalZoneTwoClients -v ./examples/minimal-zone/
+go test -run TestMinimalZoneImpaired -v ./examples/minimal-zone/   # 80ms RTT ±15ms 抖动 5% 丢包 3% 重复
 ```
 
 ## 运行示例
@@ -32,7 +33,8 @@ go run ./examples/minimal-zone -addr 127.0.0.1:24702 -zone minimal
 | `protocol/` | 26 字节小端 header、AUTH/WELCOME/INPUT/SNAPSHOT/EVENT/READY/LEAVE/PING 编解码、畸形输入拒绝、黄金向量测试 |
 | `zone/` | 单写者 actor（固定 Tick 顺序：控制→输入→模拟→事件→快照→重传→清理）、有界输入队列（窗口/去重/替代）、latest-wins 邮箱、有界追赶调度器、per-session 事件重传+ack、metrics（tick 分位数、时钟粒度样本单列） |
 | `zone.Game` | 游戏适配接口（Join/Leave/Step/DrainEvents/OwnState/EntityRecords）；`zone.TicketVerifier` 为进区票据验签接口 |
-| `examples/minimal-zone` | 第二个使用者：移动圆点示例 + 双客户端真实 UDP 验收测试 |
+| `testkit/netsim` | 传输扰动包装器：可复现的延迟（RTT/2 ± 抖动）、丢包、重复（固定种子），双方向计数供测试断言 |
+| `examples/minimal-zone` | 第二个使用者：移动圆点示例 + 双客户端真实 UDP 验收测试（含扰动链路） |
 
 ## 职责边界（诚实声明）
 
