@@ -146,6 +146,19 @@ type Report struct {
 	KickDuplicate          uint64
 }
 
+// ResetTickPercentiles clears the tick-duration ring so subsequent percentiles
+// describe only samples observed after the reset (load tests use it to exclude
+// the join/warm-up phase). Counters such as ticks, over-budget and lag are not
+// touched.
+func (m *Metrics) ResetTickPercentiles() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.tickDurs {
+		m.tickDurs[i] = 0
+	}
+	m.tickDurIdx = 0
+}
+
 // Snapshot computes the current report including tick percentiles.
 func (m *Metrics) Snapshot(interval time.Duration) Report {
 	m.mu.Lock()
