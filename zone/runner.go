@@ -42,6 +42,13 @@ func Start(tx transport.Transport, a *Actor) *Runner {
 		defer r.wg.Done()
 		ReadLoop(tx, a, r.stop)
 	}()
+	// A fatal adapter error stops the actor's loop; tear the reader and the
+	// transport down as well so a dead zone never outlives its goroutines or
+	// holds the port (the caller's Stop becomes a no-op join).
+	go func() {
+		<-a.Done()
+		r.Stop()
+	}()
 	return r
 }
 

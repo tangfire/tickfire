@@ -1,7 +1,9 @@
 package zone
 
 import (
+	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -103,6 +105,9 @@ type Actor struct {
 
 	// pendingForce marks sessions that need an immediate snapshot (spawn).
 	pendingForce map[uint64]bool
+
+	// done is closed when Run exits, through Stop or a fatal adapter error.
+	done chan struct{}
 }
 
 type rateWindow struct {
@@ -137,6 +142,7 @@ func NewActor(cfg Config, game Game, tx transport.Transport) *Actor {
 		byCharacter:  make(map[string]uint64),
 		authRate:     make(map[string]*rateWindow),
 		pendingForce: make(map[uint64]bool),
+		done:         make(chan struct{}),
 	}
 }
 
@@ -158,8 +164,11 @@ func (a *Actor) LookupSession(id uint64) *Session {
 	return nil
 }
 
-// Run drives the fixed-tick loop until stop is closed.
+// Run drives the fixed-tick loop until stop is closed or the adapter fails
+// fatally. Run is single-shot: it closes Done on the way out, which the
+// Runner uses to tear the transport and reader down as well.
 func (a *Actor) Run(stop <-chan struct{}) {
+	defer close(a.done)
 	for {
 		lag, reset := a.sched.Wait()
 		select {
@@ -170,10 +179,37 @@ func (a *Actor) Run(stop <-chan struct{}) {
 		a.tick++
 		a.tickMirror.Store(a.tick)
 		start := time.Now()
-		a.step()
+		if err := a.safeStep(); err != nil {
+			// Contract section 5: a fatal zone error is logged with its
+			// stack, counted, and stops THIS zone's loop — it never panics
+			// the process. Cleanup (transport/reader) is the Runner's job.
+			a.log.Error("fatal zone error: stopping zone tick loop",
+				"zone", a.cfg.ZoneID, "tick", a.tick, "err", err)
+			return
+		}
 		a.m.ObserveTick(time.Since(start), lag, reset, a.sched.Interval)
 	}
 }
+
+// safeStep runs one tick behind a recover boundary. Every Game call (Join,
+// Leave, Step, DrainEvents, OwnState, EntityRecords) and the ticket verifier
+// run inside step, so one recover classifies all adapter failures as fatal:
+// the panic is counted in metrics.AdapterPanics and converted to an error
+// carrying the stack. Input rejections and game data refusals are NOT panics
+// — they stay on their existing metric paths.
+func (a *Actor) safeStep() (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			a.m.IncAdapterPanics()
+			err = fmt.Errorf("adapter panic: %v\n%s", r, debug.Stack())
+		}
+	}()
+	a.step()
+	return nil
+}
+
+// Done is closed when the tick loop exits (Stop or fatal adapter error).
+func (a *Actor) Done() <-chan struct{} { return a.done }
 
 // step is one full tick in the canonical order: control -> inputs -> simulate
 // -> events -> snapshots -> retransmits -> housekeeping.

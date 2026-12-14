@@ -44,7 +44,9 @@ type Metrics struct {
 	// controlDropsCritical counts dropped AUTH/READY/LEAVE messages (the
 	// defined-fallback path in Actor.pushControl).
 	controlDropsCritical uint64
-	sendErrors           uint64
+	// adapterPanics counts fatal adapter panics recovered per tick.
+	adapterPanics uint64
+	sendErrors    uint64
 
 	kickTimeout   uint64
 	kickLoading   uint64
@@ -100,10 +102,13 @@ func (m *Metrics) IncControlDrops()           { m.add(&m.controlDrops) }
 
 // IncControlDropsCritical counts a dropped AUTH/READY/LEAVE.
 func (m *Metrics) IncControlDropsCritical() { m.add(&m.controlDropsCritical) }
-func (m *Metrics) IncSendErrors()           { m.add(&m.sendErrors) }
-func (m *Metrics) IncKickTimeout()          { m.add(&m.kickTimeout) }
-func (m *Metrics) IncKickLoading()          { m.add(&m.kickLoading) }
-func (m *Metrics) IncKickDuplicate()        { m.add(&m.kickDuplicate) }
+
+// IncAdapterPanics counts a recovered adapter panic (fatal zone error).
+func (m *Metrics) IncAdapterPanics() { m.add(&m.adapterPanics) }
+func (m *Metrics) IncSendErrors()    { m.add(&m.sendErrors) }
+func (m *Metrics) IncKickTimeout()   { m.add(&m.kickTimeout) }
+func (m *Metrics) IncKickLoading()   { m.add(&m.kickLoading) }
+func (m *Metrics) IncKickDuplicate() { m.add(&m.kickDuplicate) }
 
 func (m *Metrics) add(p *uint64) { m.addN(p, 1) }
 
@@ -150,6 +155,7 @@ type Report struct {
 	UnknownSession         uint64
 	ControlDrops           uint64
 	ControlDropsCritical   uint64
+	AdapterPanics          uint64
 	SendErrors             uint64
 	KickTimeout            uint64
 	KickLoading            uint64
@@ -200,7 +206,8 @@ func (m *Metrics) Snapshot(interval time.Duration) Report {
 		AuthAccepted:           m.authAccepted, AuthRejected: m.authRejected,
 		AuthRateLimited: m.authRateLimit,
 		BadDatagrams:    m.badDatagrams, UnknownSession: m.unknownSession,
-		ControlDrops: m.controlDrops, ControlDropsCritical: m.controlDropsCritical,
+		AdapterPanics: m.adapterPanics,
+		ControlDrops:  m.controlDrops, ControlDropsCritical: m.controlDropsCritical,
 		SendErrors:  m.sendErrors,
 		KickTimeout: m.kickTimeout, KickLoading: m.kickLoading,
 		KickDuplicate: m.kickDuplicate,
