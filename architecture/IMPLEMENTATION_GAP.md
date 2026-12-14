@@ -145,6 +145,36 @@ GOOS=linux|windows|darwin go build ./...    # 三平台通过
 # 兼容：eldmark-online/go-zone-server go vet ./... && go build ./... 通过（纯新增 API）
 ```
 
+## 0e. Phase C 发布记录（2026-12-14，分支 v1/release-prep → main，tag v0.2.0）
+
+| 项 | 提交/对象 | 内容 | 验证 |
+|---|---|---|---|
+| CHANGELOG + SemVer（P2-12） | `5539c4e` | `CHANGELOG.md` v0.2.0 条目：新增 API 清单 + v0.1.0→v0.2.0 迁移说明 + 0.x 声明；wire 兼容范围写入 README 协议节（Version/SimVersion 握手校验） | v0.1.0 已推送不改写；本版本对既有使用者零破坏（别名兼容）→ 按 SemVer 取 minor：**v0.2.0** |
+| README quickstart/扩展指南/协议安全/阻塞语义（P2-15、P2-17） | `5539c4e` | `README.md`：Quickstart（CI badge、clone/test/run、`require github.com/tangfire/tickfire v0.2.0`）、扩展指南五步、协议与安全边界、buffer ownership 与阻塞语义、路线图更新 | 与 CI 步骤、示例命令一致 |
+| Go module tag | `v0.2.0` → `5539c4e`（annotated，已推 origin） | 发布对象 = main tip（CI 绿后打 tag）；main 由 `8eb1232` ff 至 `5539c4e` | `git ls-remote --tags origin` 可见 v0.1.0、v0.2.0 |
+| eldmark 迁移到明确 tag（P2-12） | eldmark `9984f07`（main） | `go-zone-server/go.mod`：`require github.com/tangfire/tickfire v0.2.0`、**删除本地 replace**、新增 `go.sum`；README/verifier 注释同步 `AdmissionVerifier` | `go list -m` → `v0.2.0`（无 replace）；`go vet`+`go build`+`go test -count=1 ./...` 对 tag 全绿（auth/game/e2e，e2e 45.8s） |
+
+**Phase C 门禁命令与结果（2026-12-14）**：
+
+```bash
+# tickfire：release 分支 CI run 49317546484 全绿（ubuntu/windows test + 两 example
+#   独立步骤、linux -race 1m01s、cross-build）；main push CI 49318158166 全绿。
+# eldmark-online/go-zone-server（依赖 = tag v0.2.0）：
+go list -m github.com/tangfire/tickfire    # github.com/tangfire/tickfire v0.2.0
+go vet ./... && go build ./...             # 通过
+go test -count=1 ./...                     # auth/game/e2e 全绿（e2e 45.8s）
+```
+
+**发布后仍开放的框架缺口（本阶段不处理）**：
+
+- 单 socket 多 Zone session router（v1 = 每 Zone 独立 socket，Manager 编排）。
+- drain 通知消息（协议无 NOTICE；drain 中客户端靠超时/重连感知）。
+- AOI 后续：进入/离开可见集的 spawn/despawn 事件通知、持久化空间索引
+  （GridAOI 每次 Filter 重建 cell 桶，定位为实例房规模）。
+- `TicketVerifier` 弃用别名在 v1.0 移除；`zone.Game` 接口 error 化（breaking）待评估。
+- 未来浮点字段的 NaN/Inf 守卫；eldmark 仓库自身的 CI；1.0 前不承诺 API 稳定。
+- §3 状态：P2-12/15/17 ✅ 本阶段关闭；其余开放项见 §3 与各阶段记录。
+
 ## 1. 逐项审计
 
 ### 1.1 Zone/transport 生命周期与组件边界（合同 §2、§3）
@@ -285,12 +315,12 @@ GOOS=linux|windows|darwin go build ./...    # 三平台通过
 ### P2 —— 发布、运维与泛化
 
 11. ✅ CI：`.github/workflows` Windows/Linux `go test` + race job（见 §0c，run 49312704494）。〔§12.8〕
-12. CHANGELOG + SemVer tag；eldmark `replace` → 明确 tag 的发布路径；wire 兼容范围声明。〔§11〕
+12. ✅ CHANGELOG + SemVer tag（v0.2.0，见 §0e）；eldmark `replace` → 明确 tag（eldmark `9984f07`）；wire 兼容范围声明（README 协议节）。〔§11〕
 13. 第三个非 Eldmark 玩法 example（泛化验证，MIGRATION_PLAN 要求）。〔§13〕（✅ P1 已完成，见 §0b）
 14. ✅ codec 序号 u32 绕回测试（见 §0c）；未来浮点字段的 NaN/Inf 守卫（仍开放）。〔§12 层1〕
-15. README 补 quickstart/协议/安全边界/扩展指南/非目标（§13 清单）。
-16. 蓝图结构与本文 §2 冲突表的文档修正（目录、B5 接口名）。
-17. buffer ownership/阻塞语义/错误分类集中成文（§13）。
+15. ✅ README 补 quickstart/协议/安全边界/扩展指南/非目标（见 §0e，2026-12-14）。〔§13〕
+16. ✅ 蓝图结构与本文 §2 冲突表的文档修正（结构树随 P1/Phase A/B 更新、B5 注记、§2 各行均有决议）。〔§2〕
+17. ✅ buffer ownership/阻塞语义/错误分类集中成文（README 公共 API 节 + 协议安全节，见 §0e）。〔§13〕
 18. ✅ neutral-input policy 与 TicketVerifier→AdmissionVerifier 命名决策（见 §0c、DR-002）。〔§7/§4〕
 19. ✅ PersistenceHook/allocator 最小接口 + fake（见 §0c、DR-003）。〔§7〕
 
