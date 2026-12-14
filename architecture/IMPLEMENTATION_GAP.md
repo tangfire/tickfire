@@ -43,6 +43,49 @@ GOOS=linux|windows|darwin GOARCH=amd64 go build ./...   # 三平台全部通过
 - §1.6 事件：**covered**（重传有界由 eldmark e2e 佐证、ACK 幂等+单次 drain 由框架测试锁定）。
 - §1.7 AOI、§1.8 per-client 字节、§1.9 负载30/60+CI+CHANGELOG、§1.10 allocator/PersistenceHook：**仍 missing/partial → P1/P2**。
 
+## 0b. P1 实现记录（2026-12-14，分支 v1/p1-runtime 与 v1/projectile-example）
+
+| P1 项 | 提交 | 代码文件 | 测试 |
+|---|---|---|---|
+| ZoneManager + graceful drain | `e27ddce` | `zone/manager.go`（StartZone/Zone/ZoneIDs/StopZone/StopAll/DrainZone）、`zone/actor.go`（draining：新 AUTH→RejectFull、drain 中 READY→拒绝建实体） | `zone/manager_test.go` 4 项：注册表启停/幂等、drain 拒新 join 并等现会话离开、超时强停、pending READY 不触发 Game.Join |
+| VisibilityPolicy | `918b181` | `zone/visibility.go`（接口+AllVisible）、`zone/actor.go`（Config.Visibility + filterVisible 应用于快照） | `zone/visibility_test.go` 2 项：默认全量透传、自定义策略过滤并收到 recipient/候选 |
+| per-client 网络统计 | `fe122e6` | `zone/session.go`（BytesIn/Out 原子计数）、`zone/actor.go`（reader 计入入向、sendTo/PONG 计入出向、每 tick 发布 SessionTraffic）、`zone/metrics.go`（Report.SessionTraffic） | `zone/traffic_test.go`：id/双向字节/接受输入数断言（实测 in=116B out=543B inputs=2） |
+| 30/60Hz benchmark（框架自带） | `444ff55` | `examples/minimal-zone/load_test.go`（60Hz 输入+lead 看门狗、3s 暖机、SetTickWindow 全窗口分位数） | `TestLoadTickRates` 双速率子测试 + JSON 落 `test-results/load/minimal_{30,60}hz.json`。实测（24 bot×10s，本机）：**30Hz p50/p95/p99/max=511/928/1,111/1,111µs（样本58/300，零粒度242，over=0）**；**60Hz=519/666/1,074/1,074µs（样本70/600，零粒度530，over=0）**；快照精确 rate/2、批 30.0/60.8 每秒每客户端。零粒度占比高源于时钟粒度，分位数为 non-zero conditional 口径 |
+| 第三个非 Eldmark 示例 | `f4ac769` | `examples/projectile-arena/{game,main,game_test,e2e_test}.go`（zone.Start/Runner 装配） | 5 项单元（join/leave 幂等、弹道单次结算、死亡/重生/击杀计数+精确重生 tick、TTL 过期无杂散事件、records 含投射物）+ `TestProjectileDuelOverUDP` 双 bot 真实 UDP 对战：恰10 笔 HIT、victim 血量恢复、快照可见运动中的投射物（5.2s PASS） |
+| 公共 API 文档 | 本提交 | `README.md`（公共 API 与错误语义章节、三使用者、示例运行）、`docs/DEVELOPMENT_BLUEPRINT.md`（结构树与 B5 按现行代码修正） | — |
+
+**P1 门禁命令与结果（2026-12-14）**：
+
+```bash
+cd tickfire
+gofmt -l . + CR 不敏感 diff 校验      # 新增文件格式正确；其余为 autocrlf CRLF 差异
+go vet ./...                          # 通过
+go test -count=1 ./...                # 50 PASS / 0 FAIL（zone26、minimal-zone4、projectile9、protocol7、netsim4）
+GOOS=linux|windows|darwin go build ./...  # 三平台通过
+# 兼容：eldmark-online/go-zone-server go vet ./... && go build ./... 通过（全部为增量 API）
+# benchmark：go test -run TestLoadTickRates -v ./examples/minimal-zone/
+```
+
+### §2 冲突表决议（已按「修正文档」落地）
+
+| 冲突 | 决议 | 文档动作 |
+|---|---|---|
+| `transport/udp/` 子包 vs 单文件 | **保持单文件 `transport/transport.go`** | DEVELOPMENT_BLUEPRINT 目录树已改 |
+| `simulation/`、`observability/` 包 | **保持并入 `zone/`**（Game 接口在 zone/game.go、metrics 在 zone/metrics.go） | 同上 |
+| `testkit/bot/` | bot 留在各 example 内；抽通用 bot 仍是后续（P2） | 同上 |
+| 蓝图 B5 接口名 vs 现行 `zone.Game` | **以 zone/game.go 为准**（三使用者在用） | B5 已加「现行接口为准」注记 |
+| 合同 §6 `ReadDatagram(ctx)` vs 现无 ctx 接口 | **未决**——本阶段不改 API（避免破坏使用者）；v1 冻结前必须二选一（改合同 or ctx 化→major） | 保持 open，见 §3 P1-7 |
+| 单 socket 多 Zone 路由 vs 每 Zone 独立 socket | **v1 = 每 Zone 独立 socket**（Manager 编排）；单 socket session router 列为后续 | 本文件与 README 已注明 |
+
+### P1 后剩余缺口（更新）
+
+- **仍 missing**：单 socket session router、drain 通知消息（协议无 NOTICE）、
+  AOI 网格实现（接口已备）、CI（.github）、CHANGELOG/SemVer tag、`-race` 环境、
+  neutral-input policy 接口化、TicketVerifier→AdmissionVerifier 改名、
+  PersistenceHook/allocator 接口、codec 序号绕回测试、P2 各项（README 扩展章节已完成大半）。
+- **scheduler/session速率/transport 的独立单测**（原 P1-9）仍缺：scheduler 有界追赶、
+  输入200/s与 auth60/min 限速、UDP 收发关闭——目前由行为测试间接覆盖，列回 P2。
+
 ## 1. 逐项审计
 
 ### 1.1 Zone/transport 生命周期与组件边界（合同 §2、§3）
@@ -171,7 +214,7 @@ GOOS=linux|windows|darwin GOARCH=amd64 go build ./...   # 三平台全部通过
 3. **adapter 错误边界**：决定 Game 接口错误通道或 actor 侧 `recover`+受控 Zone 关闭（错误分类：输入拒绝/数据错误/fatal），配 fake-game panic 恢复测试；禁止 panic 直接杀进程。〔合同 §5；缺口1.4〕
 4. **Tick 顺序与事件去重锁定测试**（fake transport + fake game）：断言七步次序、Step/DrainEvents 恰一次、重复/乱序 EVENT_ACK 幂等、neutral-input 替代。〔合同 §4/§10/§12 层3；缺口1.5/1.6〕
 
-### P1 —— v1 结构完备
+### P1 —— v1 结构完备（✅ 大部分完成，见 §0b；剩余项并入 P2）
 
 5. **Zone manager + runtime 装配 + graceful drain**：多 Zone 启停/路由/停新 join→通知→关闭，manager 单测。〔合同 §2/§10；缺口1.1〕
 6. **VisibilityPolicy 接口**（默认 all-visible，包住现有 EntityRecords）+ 进入/离开可见性的 spawn/despawn 测试钩子。〔合同 §8；缺口1.7〕

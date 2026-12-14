@@ -9,24 +9,26 @@ TickFire v1 的规范性架构合同见 TICKFIRE_ARCHITECTURE.md。本文件的�
     tickfire/
       go.mod
       transport/
-        datagram.go              # 传输接口、packet与地址类型
-        udp/                     # Go标准库net.PacketConn第一版实现
+        transport.go             # 传输接口 + 标准库 UDP 实现（v1 合并为单文件，
+                                 # 原草案的 udp/ 子包未拆——见 IMPLEMENTATION_GAP §2）
       protocol/
-        envelope.go              # header/codec/version/size limits
-        messages.go              # AUTH/WELCOME/INPUT/SNAPSHOT/EVENT等DTO
+        protocol.go              # 常量、header/消息类型
+        codec.go                 # 编解码、大小/类型/畸形拒绝、黄金向量
       zone/
-        manager.go               # Zone生命周期/路由
-        actor.go                 # 一个Zone单写者与固定Tick
-        session.go               # session/address/rate window
+        manager.go               # Zone 注册表 + graceful drain
+        runner.go                # 每Zone启动/停止/join（goroutine 等待）
+        actor.go                 # 一个Zone单写者与固定Tick（含 fatal 恢复）
+        session.go               # session/address/流量与速率窗口
         input_queue.go           # bounded tick input queue
-        replication.go           # snapshot/event ack
-      simulation/
-        interfaces.go            # Entity/World/Simulation interfaces
-      observability/
+        visibility.go            # VisibilityPolicy（默认 all-visible）
+        metrics.go               # tick分位数/计数/per-client 流量
       testkit/
-        bot/
-        netsim/
-      examples/minimal-zone/
+        netsim/                  # 可复现网络扰动（延迟/抖动/丢包/重复）
+      examples/
+        minimal-zone/            # 移动圆点 + UDP/扰动/压测
+        projectile-arena/        # 第三个玩法：服务器权威投射物竞技场
+      architecture/
+        IMPLEMENTATION_GAP.md     # 审计差距与修复记录
 
     eldmark-online/
       godot-client/              # 从上游复制的Eldmark Godot客户端副本
@@ -85,6 +87,11 @@ Header 草案包含 magic(2B)、protocolVersion(1B)、messageType(1B)、flags(2B
 INPUT_BATCH应冗余发送最近若干输入，使一次UDP丢包不会丢掉唯一输入。服务器按tick/seq去重、拒绝超窗口输入。SNAPSHOT可丢弃旧快照，保留最新状态。关键事件有ack或在snapshot中以事件序号确认，不得假定UDP会可靠送达。
 
 ### B5. Zone/Game Adapter
+
+> **现行接口以 `zone/game.go` 为准**（Join/Leave/Step/DrainEvents/OwnState/
+> EntityRecords，已被 minimal-zone、projectile-arena 与 Eldmark 三个使用者
+> 验证）。下面的清单是最初草案，保留作背景；冲突处已在
+> architecture/IMPLEMENTATION_GAP.md §2 记录，不再由执行者自行取舍。
 
 tickfire不直接依赖Eldmark结构。对游戏逻辑提供清晰接口：
 
