@@ -28,6 +28,12 @@ const (
 	AuthAttemptsPerMinute = 60
 	// ControlDrainMax bounds how many control messages one tick processes.
 	ControlDrainMax = 256
+	// ControlQueueSize bounds the normal control queue (event acks, pings).
+	ControlQueueSize = 1024
+	// CriticalControlQueueSize bounds the critical queue (AUTH/READY/LEAVE).
+	// It is separate so a full normal queue can never starve a READY, and a
+	// dropped critical message always has a defined fallback (see pushControl).
+	CriticalControlQueueSize = 256
 	// SnapshotIntervalTicks is the snapshot cadence (30 Hz at 60 Hz ticks).
 	SnapshotIntervalTicks = 2
 )
@@ -73,7 +79,12 @@ type Actor struct {
 	m     *Metrics
 	log   *slog.Logger
 
+	// controlCh carries normal control (event acks, pings, unknown types).
 	controlCh chan ControlMessage
+	// criticalCh carries AUTH/READY/LEAVE so they are drained first and only
+	// dropped as a last resort with a defined fallback (contract section 4:
+	// critical control must not be silently lost leaving a half session).
+	criticalCh chan ControlMessage
 
 	// sessionIndex lets the reader resolve a session id without touching the
 	// actor-owned maps.
@@ -119,7 +130,8 @@ func NewActor(cfg Config, game Game, tx transport.Transport) *Actor {
 		sched:        NewScheduler(interval),
 		m:            cfg.Metrics,
 		log:          cfg.Logger,
-		controlCh:    make(chan ControlMessage, 1024),
+		controlCh:    make(chan ControlMessage, ControlQueueSize),
+		criticalCh:   make(chan ControlMessage, CriticalControlQueueSize),
 		sessions:     make(map[uint64]*Session),
 		byAddr:       make(map[string]uint64),
 		byCharacter:  make(map[string]uint64),
@@ -180,16 +192,27 @@ func (a *Actor) step() {
 // ---- control plane ----
 
 func (a *Actor) drainControl(tick uint32) {
-	for i := 0; i < ControlDrainMax; i++ {
+	budget := ControlDrainMax
+	// Critical control first: AUTH/READY/LEAVE must not be starved by a
+	// backlog of event acks in the normal queue.
+	for budget > 0 {
+		select {
+		case msg := <-a.criticalCh:
+			a.handleControl(msg, tick)
+			budget--
+		default:
+			goto normal
+		}
+	}
+normal:
+	for budget > 0 {
 		select {
 		case msg := <-a.controlCh:
 			a.handleControl(msg, tick)
+			budget--
 		default:
 			return
 		}
-	}
-	if len(a.controlCh) > cap(a.controlCh)*3/4 {
-		a.m.IncControlDrops()
 	}
 }
 
@@ -673,10 +696,36 @@ func ReadLoop(tx transport.Transport, a *Actor, stop <-chan struct{}) {
 	}
 }
 
+// pushControl routes by kind and applies the queue-full policy. Nothing is
+// dropped silently: every drop increments a metric and has a defined
+// fallback —
+//
+//   - CtrlAuth: dropped; the client's handshake retransmit (or a fresh
+//     ticket on reconnect) retries, as covered by the idempotent-AUTH tests.
+//   - CtrlReady: dropped; the session stays StateAuthenticated and is
+//     removed by the LoadingTimeoutTicks kick (never a half-created
+//     InWorld session) — see TestDroppedReadyFallsBackToLoadingTimeout.
+//   - CtrlLeave: dropped; the session is removed by the TimeoutTicks kick.
+//   - CtrlEventAck/CtrlOther: dropped; events retransmit up to their bound
+//     and the client re-acks, silence is covered by the timeout kick.
 func (a *Actor) pushControl(msg ControlMessage) {
-	select {
-	case a.controlCh <- msg:
-	default:
-		a.m.IncControlDrops()
+	ch := a.controlCh
+	if isCriticalControl(msg.Kind) {
+		ch = a.criticalCh
 	}
+	select {
+	case ch <- msg:
+	default:
+		if isCriticalControl(msg.Kind) {
+			a.m.IncControlDropsCritical()
+		} else {
+			a.m.IncControlDrops()
+		}
+	}
+}
+
+// isCriticalControl reports whether a kind must survive a normal-queue
+// backlog (contract section 4: critical control is never silently lost).
+func isCriticalControl(k ControlKind) bool {
+	return k == CtrlAuth || k == CtrlReady || k == CtrlLeave
 }

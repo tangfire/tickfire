@@ -41,7 +41,10 @@ type Metrics struct {
 	badDatagrams   uint64
 	unknownSession uint64
 	controlDrops   uint64
-	sendErrors     uint64
+	// controlDropsCritical counts dropped AUTH/READY/LEAVE messages (the
+	// defined-fallback path in Actor.pushControl).
+	controlDropsCritical uint64
+	sendErrors           uint64
 
 	kickTimeout   uint64
 	kickLoading   uint64
@@ -94,10 +97,13 @@ func (m *Metrics) IncAuthRateLimit()          { m.add(&m.authRateLimit) }
 func (m *Metrics) IncBadDatagrams()           { m.add(&m.badDatagrams) }
 func (m *Metrics) IncUnknownSession()         { m.add(&m.unknownSession) }
 func (m *Metrics) IncControlDrops()           { m.add(&m.controlDrops) }
-func (m *Metrics) IncSendErrors()             { m.add(&m.sendErrors) }
-func (m *Metrics) IncKickTimeout()            { m.add(&m.kickTimeout) }
-func (m *Metrics) IncKickLoading()            { m.add(&m.kickLoading) }
-func (m *Metrics) IncKickDuplicate()          { m.add(&m.kickDuplicate) }
+
+// IncControlDropsCritical counts a dropped AUTH/READY/LEAVE.
+func (m *Metrics) IncControlDropsCritical() { m.add(&m.controlDropsCritical) }
+func (m *Metrics) IncSendErrors()           { m.add(&m.sendErrors) }
+func (m *Metrics) IncKickTimeout()          { m.add(&m.kickTimeout) }
+func (m *Metrics) IncKickLoading()          { m.add(&m.kickLoading) }
+func (m *Metrics) IncKickDuplicate()        { m.add(&m.kickDuplicate) }
 
 func (m *Metrics) add(p *uint64) { m.addN(p, 1) }
 
@@ -143,6 +149,7 @@ type Report struct {
 	BadDatagrams           uint64
 	UnknownSession         uint64
 	ControlDrops           uint64
+	ControlDropsCritical   uint64
 	SendErrors             uint64
 	KickTimeout            uint64
 	KickLoading            uint64
@@ -193,7 +200,8 @@ func (m *Metrics) Snapshot(interval time.Duration) Report {
 		AuthAccepted:           m.authAccepted, AuthRejected: m.authRejected,
 		AuthRateLimited: m.authRateLimit,
 		BadDatagrams:    m.badDatagrams, UnknownSession: m.unknownSession,
-		ControlDrops: m.controlDrops, SendErrors: m.sendErrors,
+		ControlDrops: m.controlDrops, ControlDropsCritical: m.controlDropsCritical,
+		SendErrors:  m.sendErrors,
 		KickTimeout: m.kickTimeout, KickLoading: m.kickLoading,
 		KickDuplicate: m.kickDuplicate,
 	}
