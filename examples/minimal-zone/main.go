@@ -54,9 +54,9 @@ func main() {
 		Metrics:  metrics,
 	}, NewMoverGame(), tx)
 
-	stop := make(chan struct{})
-	go zone.ReadLoop(tx, actor, stop)
-	go actor.Run(stop)
+	// Runner owns the zone goroutines: Stop signals, closes the transport
+	// (waking the reader) and joins both before main returns.
+	runner := zone.Start(tx, actor)
 
 	if *metricsAddr != "" {
 		mux := http.NewServeMux()
@@ -74,6 +74,5 @@ func main() {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig
-	close(stop)
-	_ = tx.Close()
+	runner.Stop()
 }
