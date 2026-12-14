@@ -203,7 +203,7 @@ GOOS=linux|windows|darwin go build ./...  # 三平台通过
 | `simulation/`、`observability/` 包 | 无；Game 接口在 `zone/game.go`，metrics 在 `zone/metrics.go` | v1 保持合并布局，改蓝图（避免为目录而拆包） |
 | `testkit/bot/` | bot 在 examples 与 eldmark 内 | 将来通用 bot 抽到 testkit（P2），先改蓝图 |
 | 蓝图 B5 接口名（ValidateJoin/ConsumeInput/StepZone/BuildSnapshot/DrainEvents/SaveCriticalEvent） | 现为 Join/Leave/Step/DrainEvents/OwnState/EntityRecords | **以当前代码为准**（两个使用者在用），蓝图 B5 标注"历史草案，现行接口见 zone/game.go" |
-| 合同 §6 `ReadDatagram(ctx)`/`Send(ctx,...)` | 现接口无 ctx | **conflict**：v1 决策——a) 修订合同去掉 ctx，或 b) v1 引入 ctx 变体（breaking→major）。P1-7 需显式决策 |
+| 合同 §6 `ReadDatagram(ctx)`/`Send(ctx,...)` | 现接口无 ctx | **已决议（DR-001，2026-12-14）**：保持无 ctx 接口，取消语义=Close；合同 §6 已在 docs/ARCHITECTURE_V1.md 与根 TICKFIRE_ARCHITECTURE.md 同步修订；ctx 变体留待 v1.0 出现真实需求时按 §11 breaking 引入 |
 
 ## 3. 带优先级的修复任务（本轮只提交清单，不实施）
 
@@ -218,7 +218,7 @@ GOOS=linux|windows|darwin go build ./...  # 三平台通过
 
 5. **Zone manager + runtime 装配 + graceful drain**：多 Zone 启停/路由/停新 join→通知→关闭，manager 单测。〔合同 §2/§10；缺口1.1〕
 6. **VisibilityPolicy 接口**（默认 all-visible，包住现有 EntityRecords）+ 进入/离开可见性的 spawn/despawn 测试钩子。〔合同 §8；缺口1.7〕
-7. **transport ctx 冲突决策**：修订合同或引入 ctx API（breaking→major），二选一写入本文件与合同。〔缺口1.10/§2 冲突表〕
+7. **transport ctx 冲突决策**：✅ 已完成（DR-001，见 architecture/DECISIONS.md）——保持无 ctx 接口、合同 §6 已修订、零代码变更。〔缺口1.10/§2 冲突表〕
 8. **per-client 字节指标**（每 session input/snapshot bytes）+ 发送阻塞语义文档化；评估 tick 内异步发送队列。〔合同 §9/§4；缺口1.8/1.3〕
 9. **补齐层2 测试**：scheduler（有界追赶/lag）、session 速率限制（200/s、auth60/min）、transport UDP（收发/统计/关闭唤醒）。〔缺口1.2/1.3/1.9〕
 10. **tickfire 自带可复现压测**：本地60Hz bot 入口 + **30/60Hz 对比**报告（样本数/zero/分位数/queue/CPU/内存/流量），不依赖 eldmark 仓库。〔合同 §9/§12 层7；缺口1.9〕

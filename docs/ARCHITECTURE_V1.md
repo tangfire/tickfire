@@ -89,7 +89,7 @@ InputBatch是高频、允许覆盖旧移动意图的数据。队列满时按有�
 
 ## 6. Transport与协议
 
-Transport v1是message/datagram oriented。最低能力为ReadDatagram(ctx)、Send(ctx, addr, bytes)、Close、Stats。接收buffer ownership明确，Send有界，不长时间阻塞actor。
+Transport v1是message/datagram oriented。最低能力为`ReadDatagram()`、`Send(addr, bytes)`、`Close`、`Stats`；取消语义由`Close`提供——Close必须唤醒阻塞中的读并让后续读返回ErrClosed（测试锁定），不引入ctx参数（ctx无法中断阻塞的UDP系统调用，只会伪装可取消性；决策记录见 architecture/DECISIONS.md DR-001）。若未来出现真实的多调用方取消需求，按§11以breaking变更引入ctx变体并提供迁移说明。接收buffer ownership明确，Send有界，不长时间阻塞actor。
 
 默认标准库UDP实现用于v1透明基线。其他传输库可通过接口替换。候选需要核验Godot互通、可靠/不可靠消息类别、head-of-line blocking、MTU/分片、loss/拥塞、Windows/Linux构建、license和维护状态。
 
