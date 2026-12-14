@@ -1,0 +1,166 @@
+# TickFire v1 实现差距清单（IMPLEMENTATION_GAP）
+
+审计日期：2026-12-14　分支：`v1/framework-audit`（基线 `1890d76`，基于 main `38ab141`）
+规范依据：`TICKFIRE_ARCHITECTURE.md`（与 `docs/ARCHITECTURE_V1.md` 内容一致，以下简称"架构合同"）、
+`docs/DEVELOPMENT_BLUEPRINT.md`（以下简称"蓝图"）。
+
+方法：逐条对照架构合同阅读当前代码与测试；证据来自本分支实测
+（`go test -count=1 ./...` 21 项全绿，Go 1.23.2 windows/amd64；
+`GOOS=linux/windows/darwin go build ./...` 全部通过）。
+状态取值：**covered**（实现+测试证据齐全）/ **partial**（实现存在但测试或语义不完整）/
+**missing**（未实现）/ **conflict**（代码与规范冲突，需决策，不允许静默选边）。
+本轮只记录差距与修复任务，不重写框架。
+
+## 1. 逐项审计
+
+### 1.1 Zone/transport 生命周期与组件边界（合同 §2、§3）
+
+| 条目 | 状态 | 代码证据 | 测试证据 | 缺口 |
+|---|---|---|---|---|
+| 单进程多 Zone、每 Zone 单写者 actor | missing | 无 `zone/manager.go`、无 `runtime/` 装配层；`examples/minimal-zone/main.go` 与 eldmark `cmd/go-zone` 各自手工装配单 Zone | — | 缺 Zone manager（启动/停止/路由/容量）与 runtime launcher（合同 §2、蓝图 A） |
+| 单写者纪律 | covered | `zone/actor.go`：sessions/entities 仅 actor 写；`session.go` 注释明确 mailbox 由 reader 写、mu 保护 | e2e/netsim 全绿；本机无 `-race`（见 §4 风险） | 无 `-race` 环境验证（记录为已知限制） |
+| 分层依赖（protocol/transport 不依赖 zone/游戏；核心无 Eldmark 数据） | covered | `protocol/`、`transport/` 仅 stdlib + 相互接口；`zone` 只 import protocol/transport；tickfire 内无 eldmark 符号 | `go build` 三平台通过 | — |
+| 依赖规则文档化 | partial | 依赖关系由代码现状体现 | — | 蓝图 A 的目录（`transport/udp/`、`simulation/`、`observability/`、`testkit/bot/`）与实际布局（UDP 在 `transport/transport.go`、metrics 在 `zone/`、bot 在 examples/eldmark）不一致，见 §3 |
+
+### 1.2 关闭与 goroutine 清理（合同 §10）
+
+| 条目 | 状态 | 代码证据 | 测试证据 | 缺口 |
+|---|---|---|---|---|
+| Close 唤醒 reader | covered | `transport.UDP.Close` 关闭 conn，阻塞中的 `ReadFromUDP` 返回错误；`ReadLoop` 收到 `ErrClosed` 退出 | 无直接测试 | 缺"关闭即唤醒"单测 |
+| Close 等待 goroutine 退出 | missing | 无任何 `WaitGroup`/退出确认通道；`minimal-zone/main.go:77-78` 仅 `close(stop)` + `tx.Close()`，进程直接退出 | — | 关闭顺序竞态：stop 与 Close 无 join 点，goroutine 可能在进程退出中途被杀（合同 §10："Close 必须唤醒 reader 并等待 goroutine 退出"） |
+| netsim 包装器关闭 | covered | `testkit/netsim.Close`：关 inner 后等待 `outDone`（pump 退出） | netsim 测试 | — |
+| Zone graceful drain | missing | 无 drain API（停新 join→通知 client→保存→shutdown） | — | 合同 §10；v1 运维必需 |
+| scheduler 有界追赶 | covered | `zone/scheduler.go`：落后记录 lag，超过 `MaxCatchUpIntervals=3` 重基线，不无限追帧 | **无 scheduler 测试** | 补 scheduler 单测（重置阈值、lag 统计、Sleep 精度容差）→ partial（实现 covered、测试缺） |
+
+### 1.3 队列满时的行为（合同 §4）
+
+| 条目 | 状态 | 代码证据 | 测试证据 | 缺口 |
+|---|---|---|---|---|
+| InputBatch latest-wins 有界 | covered | `session.PushLatestInput` 单槽覆盖 + `input_queue` ring64/lead≤30/替代策略 | `zone/input_queue_test.go` 7 项（窗口/去重/替代/ack/掩码/rewind） | — |
+| 输入速率限制 | partial | `actor.collectInputs`：`InputBatchesPerSecond=200` | **tickfire 内无测试** | 补速率限制测试（超限计 `InputsRejected`、不阻塞） |
+| ControlCommand 有界 | partial | `controlCh` 容量1024、`ControlDrainMax=256`；满时 `pushControl` **直接丢弃**仅 `IncControlDrops()` 计数（actor.go:676-681） | 无测试 | 合同 §4 要求"按类型定义拒绝、延后或断连行为，不能静默丢掉导致 session 泄漏"：丢一个 READY 只有计数，无按类型策略、无泄漏检测；需策略（如 READY/LEAVE 丢失→该 session 走 loading/timeout 兜底要显式测试） |
+| 队列指标 | covered | `InputMailboxOverwrites`、`ControlDrops`、`InputsRejected` 均进 metrics | metrics 测试部分覆盖 | — |
+| Tick 内 IO 不阻塞 | partial | 发送为同步 UDP write（OS 缓冲，通常不阻塞；缓冲打满时可短暂阻塞） | 无压力下单测 | 文档化发送阻塞语义与风险，或异步发送队列（见 P1-8） |
+
+### 1.4 adapter 数据所有权（合同 §5）
+
+| 条目 | 状态 | 代码证据 | 测试证据 | 缺口 |
+|---|---|---|---|---|
+| Step 每 tick 恰一次、无时钟/网络 IO | covered（约定） | `actor.step` 单次调用 `game.Step(tick, inputs, rewind)`；接口注释写明契约 | 两个实现（minimal-zone、eldmark）e2e | 无"恰一次"的 fake-game 锁定测试（见1.5） |
+| Leave 幂等 | covered | `removeSession` 以 `StateClosed` 防重入 | eldmark 顶号/离开 e2e | 框架内无独立 Leave 幂等单测（P2） |
+| DrainEvents 每事件只取一次 | covered（约定） | actor `fanoutEvents` 消费后 adapter 清空（两实现均 drain-and-clear） | eldmark e2e 单次伤害结算 | 无 fake-game 去重锁定测试（P0-4） |
+| 快照只读、不泄漏可变 map 给异步发送 | covered | 发送在 actor tick 内同步完成，无异步 sender | — | 文档需明示该约束（P2 文档项） |
+| 输入拒绝/game data error/fatal 分类；fatal 受控关闭不 panic | **missing** | `zone.Game` 全部方法**无 error 返回**；actor 无 `recover`——adapter panic 会杀死整个进程 | — | 合同 §5 明确要求错误分类与受控关闭；需接口/边界决策（P0-3） |
+| 随机 seed 可注入、可重复 | covered | eldmark NPC brain 自带种子；minimal-zone 确定性 | 各自测试 | — |
+
+### 1.5 Tick 顺序（合同 §4 七步）
+
+代码对照 `actor.step`（actor.go:168-178）：drainControl→collectInputs→game.Step→fanoutEvents→sendSnapshots→retransmitEvents→housekeeping+metrics——**与合同七步一致（covered）**；neutral-input 由 `InputQueue.Take` 替代策略实现（测试 `TestInputQueueSubstitutesMissingInput` ✓）。
+
+| 条目 | 状态 | 缺口 |
+|---|---|---|
+| 顺序被测试锁定 | **missing** | 无 fake transport + fake game 的顺序锁定测试（合同 §12 层3）：需断言七步次序、Step/DrainEvents 各恰一次、重复 EVENT_ACK 幂等（`handleEventAck` 的 `ack.Seq<=lastEventAck` 守卫目前无测试） |
+| neutral-input 可插拔 policy | partial | 行为固定在 InputQueue 内，无 policy 接口；文档化或抽象（P2） |
+
+### 1.6 事件重传与去重（合同 §6 event lane、§10）
+
+| 条目 | 状态 | 代码证据 | 测试证据 | 缺口 |
+|---|---|---|---|---|
+| 有界重传 + EVENT_ACK | covered | `EventRetransmitTicks=6`、`EventMaxSends=30`、pendingEvts 裁剪 | eldmark e2e（扰动下单次结算、重传下事件到达） | 框架内（tickfire）无独立事件重传测试（P1） |
+| 重复 ACK 幂等 | partial | `handleEventAck`：`ack.Seq<=lastEventAck` 直接返回 | **无测试** | 补重复/乱序 ACK 测试（P0-4 内） |
+| 客户端 event 去重 | covered（eldmark 侧） | GoZoneTransport seen-set（m4 修复） | eldmark 图形 E2E | 属使用方，非框架项 |
+
+### 1.7 AOI 接口（合同 §8）
+
+| 条目 | 状态 | 代码证据 | 缺口 |
+|---|---|---|---|
+| VisibilityPolicy 接口（默认 all-visible） | **missing** | 现状是 `Game.EntityRecords(entity)`（每 recipient 全量），无独立策略类型、无进入/离开 spawn-despawn 语义钩子 | 按合同迭代顺序第一步：定义接口 + 默认全可见实现 + 测试（P1-6）；网格 AOI 属后续 |
+
+### 1.8 metrics 精度（合同 §9）
+
+| 条目 | 状态 | 代码证据 | 测试证据 | 缺口 |
+|---|---|---|---|---|
+| tick 分位数与 zero-sample 分离 | covered | `metrics.go`：非零样本环、`TickZeroSamples` 单列；`SetTickWindow`/`ResetTickPercentiles`（m4） | `metrics_test.go` 3 项 | — |
+| 窗口/暖机/累计三层口径 | covered | 由 eldmark TestZoneLoad 消费并断言 | eldmark6 次复测 | 属使用方报告；框架 README应引用口径（P2） |
+| scheduler lag / over-budget | covered | `MaxLag`/`LagResets`/`TicksOverBudget` | 无 scheduler 测试（见1.2） | — |
+| per-client input/snapshot bytes | **missing** | metrics 仅 transport 级 BytesIn/Out，无按 session 字节统计 | — | 合同 §9 要求 per-zone per-client 字节（P1-8） |
+| queue drops/overwrites per zone | covered | `InputMailboxOverwrites`/`ControlDrops`/`InputsRejected` | 部分 | — |
+| non-zero conditional p99 命名 | covered | m4 报告已明确标注口径与算法 | eldmark TEST_RESULTS | 框架文档同步引用（P2） |
+
+### 1.9 跨平台构建与测试分层（合同 §12、§13）
+
+| 条目 | 状态 | 证据 | 缺口 |
+|---|---|---|---|
+| Windows/Linux（+macOS）构建 | covered | 本审计 `GOOS=linux/windows/darwin go build ./...` 全通过；纯 stdlib | — |
+| CI（Windows/Linux go test + race job） | **missing** | 无 `.github/` | 合同 §12.8（P2-11） |
+| `-race` | missing（环境） | 本机无 C toolchain，CGO 不可用 | CI 中跑（P2-11） |
+| 层1 codec 单测 | partial | `codec_test.go` 黄金向量/畸形/按钮掩码（7项） | **序号 u32 绕回无测试**；NaN/Inf 当前无浮点字段（记录：未来 schema 需守卫） |
+| 层2 scheduler/queue/session 并发 | partial | input_queue 有测（单goroutine）；session rate 无测；scheduler 无测；transport 无测 | 见 P1-9 |
+| 层3 fake transport+game | **missing** | 无 | P0-4 |
+| 层4 minimal-zone UDP e2e | covered | 2客户端 + 扰动 + 幂等握手（3测试） | — |
+| 层5 eldmark E2E | covered（eldmark 仓库） | 移动/战斗/NPC/扰动/负载/轨迹 | — |
+| 层6 网络扰动 | covered | `testkit/netsim` + minimal-zone impaired | — |
+| 层7 benchmark/load | partial | eldmark `TestZoneLoad`（60Hz、三层口径）承载了框架负载 | tickfire 自身无可复现压测入口；**合同要求 benchmark 至少比较 30/60Hz，未做**（P1-10） |
+| SemVer + CHANGELOG | missing | 无 CHANGELOG；现有 tag 为 m2-/m4-/m5- 里程碑式 | 合同 §11（P2-12） |
+| golden wire vectors 双端锁定 | covered（跨仓） | tickfire codec 黄金向量 + eldmark/nakama 互锁 | — |
+
+### 1.10 认证与 Nakama 边界（合同 §7）
+
+| 条目 | 状态 | 代码证据 | 缺口 |
+|---|---|---|---|
+| AdmissionVerifier 接口 | partial | 现为 `zone.TicketVerifier`（语义一致、命名不同） | 决策：改名（breaking）或文档等价映射（P2-19） |
+| Zone allocator / PersistenceHook 接口 | **missing** | runtime 无此类接口 | 合同 §7 要求核心只依赖这些接口——先定义空接口+fake（P1 内） |
+| 密钥不进日志/客户端 | covered | tickfire 仅记录 reject reason；票据签发在 eldmark | eldmark secret 扫描历史通过 |
+
+### 1.11 版本与发布（合同 §11）
+
+| 条目 | 状态 | 缺口 |
+|---|---|---|
+| Eldmark 依赖明确 tag 而非本地 replace | missing | eldmark go.mod 仍是 `replace ../../tickfire`（开发期允许，发布前切 tag，P2-12） |
+| wire 协议独立版本化 + handshake 兼容范围 | partial | header 有 protocolVersion、握手校验版本（eldmark 侧），无"兼容范围"声明（P2） |
+
+## 2. 蓝图 vs 实际结构的冲突（按 DEVELOPMENT_BLUEPRINT 头部要求记录，不静默选边）
+
+| 蓝图 A 声明 | 实际 | 处理建议 |
+|---|---|---|
+| `transport/udp/` 子包 | `transport/transport.go` 内含 UDP 实现 | 保留现状并改蓝图，或拆包（breaking 小）——P2 决策 |
+| `zone/manager.go`、`zone/replication.go` | 无 manager；重传逻辑在 `actor.go`/`session.go` | 以"补 manager"为准（P1-5），replication 归 actor/session 并改蓝图注记 |
+| `simulation/`、`observability/` 包 | 无；Game 接口在 `zone/game.go`，metrics 在 `zone/metrics.go` | v1 保持合并布局，改蓝图（避免为目录而拆包） |
+| `testkit/bot/` | bot 在 examples 与 eldmark 内 | 将来通用 bot 抽到 testkit（P2），先改蓝图 |
+| 蓝图 B5 接口名（ValidateJoin/ConsumeInput/StepZone/BuildSnapshot/DrainEvents/SaveCriticalEvent） | 现为 Join/Leave/Step/DrainEvents/OwnState/EntityRecords | **以当前代码为准**（两个使用者在用），蓝图 B5 标注"历史草案，现行接口见 zone/game.go" |
+| 合同 §6 `ReadDatagram(ctx)`/`Send(ctx,...)` | 现接口无 ctx | **conflict**：v1 决策——a) 修订合同去掉 ctx，或 b) v1 引入 ctx 变体（breaking→major）。P1-7 需显式决策 |
+
+## 3. 带优先级的修复任务（本轮只提交清单，不实施）
+
+### P0 —— v1 正确性与安全地基（先做）
+
+1. **关闭与 goroutine join**：transport Close/stop 统一等待 reader+actor 退出（WaitGroup 或 err channel），`minimal-zone` 与 eldmark 的 main 改为先 stop 后 Close 并 join；新增 shutdown 测试（Close 后 goroutine 数归零、无泄漏、Read 返回 ErrClosed）。〔合同 §10；缺口1.2〕
+2. **ControlCommand 满策略**：按类型定义满载行为（READY 丢失→显式 reject/走 loading 超时兜底并测试；LEAVE 丢失→timeout 兜底；AUTH 丢失→客户端重试），补"control 满不泄漏 session"测试与 `ControlDrops` 分类型指标。〔合同 §4；缺口1.3〕
+3. **adapter 错误边界**：决定 Game 接口错误通道或 actor 侧 `recover`+受控 Zone 关闭（错误分类：输入拒绝/数据错误/fatal），配 fake-game panic 恢复测试；禁止 panic 直接杀进程。〔合同 §5；缺口1.4〕
+4. **Tick 顺序与事件去重锁定测试**（fake transport + fake game）：断言七步次序、Step/DrainEvents 恰一次、重复/乱序 EVENT_ACK 幂等、neutral-input 替代。〔合同 §4/§10/§12 层3；缺口1.5/1.6〕
+
+### P1 —— v1 结构完备
+
+5. **Zone manager + runtime 装配 + graceful drain**：多 Zone 启停/路由/停新 join→通知→关闭，manager 单测。〔合同 §2/§10；缺口1.1〕
+6. **VisibilityPolicy 接口**（默认 all-visible，包住现有 EntityRecords）+ 进入/离开可见性的 spawn/despawn 测试钩子。〔合同 §8；缺口1.7〕
+7. **transport ctx 冲突决策**：修订合同或引入 ctx API（breaking→major），二选一写入本文件与合同。〔缺口1.10/§2 冲突表〕
+8. **per-client 字节指标**（每 session input/snapshot bytes）+ 发送阻塞语义文档化；评估 tick 内异步发送队列。〔合同 §9/§4；缺口1.8/1.3〕
+9. **补齐层2 测试**：scheduler（有界追赶/lag）、session 速率限制（200/s、auth60/min）、transport UDP（收发/统计/关闭唤醒）。〔缺口1.2/1.3/1.9〕
+10. **tickfire 自带可复现压测**：本地60Hz bot 入口 + **30/60Hz 对比**报告（样本数/zero/分位数/queue/CPU/内存/流量），不依赖 eldmark 仓库。〔合同 §9/§12 层7；缺口1.9〕
+
+### P2 —— 发布、运维与泛化
+
+11. CI：`.github/workflows` Windows/Linux `go test` + 支持 C toolchain 的 race job。〔§12.8〕
+12. CHANGELOG + SemVer tag；eldmark `replace` → 明确 tag 的发布路径；wire 兼容范围声明。〔§11〕
+13. 第三个非 Eldmark 玩法 example（泛化验证，MIGRATION_PLAN 要求）。〔§13〕
+14. codec 序号 u32 绕回测试；未来浮点字段的 NaN/Inf 守卫。〔§12 层1〕
+15. README 补 quickstart/协议/安全边界/扩展指南/非目标（§13 清单）。
+16. 蓝图结构与本文 §2 冲突表的文档修正（目录、B5 接口名）。
+17. buffer ownership/阻塞语义/错误分类集中成文（§13）。
+18. neutral-input policy 与 TicketVerifier→AdmissionVerifier 命名决策。
+19. PersistenceHook/allocator 最小接口 + fake（§7）。
+
+## 4. 已知环境限制（不计入代码缺口，但影响验收）
+
+- 本机无 C toolchain：`-race` 不可跑——P0 全部完成后需在 CI/有 toolchain 环境补 race 验证。
+- 时钟粒度 ~0.1–1ms：空载 tick 时长读零，metrics 以 zero-sample 单列（已处理）。
