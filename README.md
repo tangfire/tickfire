@@ -49,3 +49,10 @@ go run ./examples/minimal-zone -addr 127.0.0.1:24702 -zone minimal
 
 - 设计与实现源自本工作区 Eldmark 迁移项目（eldmark-original 上游为 MIT/自有许可，见其 LICENSE）。
 - 协议布局遵循 IMPLEMENTATION_BLUEPRINT.md B4；接口边界遵循 B5。
+
+## V1 架构与开发路线
+
+- docs/ARCHITECTURE_V1.md 定义 TickFire v1 的模块职责、Tick 顺序、Game adapter、网络、AOI、可靠性和验收标准。
+- docs/DEVELOPMENT_BLUEPRINT.md 提供代码目录、实现顺序、消息协议草案与测试步骤。
+- v1 工作从分支 1/framework-audit 开始，先审计现状并生成差距清单，再实现缺项。
+
