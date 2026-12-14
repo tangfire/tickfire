@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -239,6 +240,23 @@ func (a *Actor) step() {
 	a.retransmitEvents(tick)
 	a.housekeeping(tick)
 	a.m.SetSessions(len(a.sessions))
+	a.publishSessionTraffic()
+}
+
+// publishSessionTraffic hands metrics a stable per-client snapshot (built
+// fresh each tick, so readers never observe the actor mutating it).
+func (a *Actor) publishSessionTraffic() {
+	list := make([]SessionTraffic, 0, len(a.sessions))
+	for _, s := range a.sessions {
+		list = append(list, SessionTraffic{
+			ID:             s.ID,
+			BytesIn:        s.BytesIn.Load(),
+			BytesOut:       s.BytesOut.Load(),
+			InputsAccepted: s.inputsAccepted,
+		})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
+	a.m.SetSessionTraffic(list)
 }
 
 // ---- control plane ----
@@ -701,6 +719,7 @@ func (a *Actor) sendTo(s *Session, data []byte) error {
 		a.m.IncSendErrors()
 		return err
 	}
+	s.BytesOut.Add(uint64(len(data)))
 	return nil
 }
 
@@ -750,6 +769,7 @@ func ReadLoop(tx transport.Transport, a *Actor, stop <-chan struct{}) {
 			continue
 		}
 		s.LastHeard.Store(a.CurrentTick())
+		s.BytesIn.Add(uint64(len(d.Data)))
 		switch hdr.Type {
 		case protocol.MsgInputBatch:
 			_, batch, err := protocol.DecodeInputBatch(d.Data)
@@ -773,6 +793,8 @@ func ReadLoop(tx transport.Transport, a *Actor, stop <-chan struct{}) {
 			if err == nil {
 				if err := tx.Send(d.From, pong); err != nil {
 					a.m.IncSendErrors()
+				} else {
+					s.BytesOut.Add(uint64(len(pong)))
 				}
 			}
 		default:

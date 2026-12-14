@@ -62,6 +62,11 @@ type Session struct {
 	pendingEvts  []pendingEvent
 	lastEventAck uint32
 
+	// Traffic counters (atomic: BytesIn is written by the reader, BytesOut
+	// by the actor; both are read when the actor snapshots per-client stats).
+	BytesIn  atomic.Uint64
+	BytesOut atomic.Uint64
+
 	// Input accounting.
 	batchesThisSecond uint32
 	rateWindowStart   time.Time

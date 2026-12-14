@@ -46,7 +46,10 @@ type Metrics struct {
 	controlDropsCritical uint64
 	// adapterPanics counts fatal adapter panics recovered per tick.
 	adapterPanics uint64
-	sendErrors    uint64
+	// sessionTraffic is rebuilt every tick by the actor; readers get a slice
+	// the actor never mutates in place (it swaps in a new one each tick).
+	sessionTraffic []SessionTraffic
+	sendErrors     uint64
 
 	kickTimeout   uint64
 	kickLoading   uint64
@@ -118,11 +121,28 @@ func (m *Metrics) addN(p *uint64, n uint64) {
 	m.mu.Unlock()
 }
 
+// SetSessionTraffic stores this tick's per-client traffic snapshot.
+func (m *Metrics) SetSessionTraffic(list []SessionTraffic) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sessionTraffic = list
+}
+
 // SetSessions stores the current session gauge.
 func (m *Metrics) SetSessions(n int) {
 	m.mu.Lock()
 	m.sessions = n
 	m.mu.Unlock()
+}
+
+// SessionTraffic is one client's traffic and ingress as seen by the zone
+// (contract section 9: per-client input and snapshot bytes). Auth datagrams
+// are not attributed (they arrive before a session exists).
+type SessionTraffic struct {
+	ID             uint64 `json:"id"`
+	BytesIn        uint64 `json:"bytes_in"`
+	BytesOut       uint64 `json:"bytes_out"`
+	InputsAccepted uint64 `json:"inputs_accepted"`
 }
 
 // Report is a point-in-time copy for the metrics endpoint.
@@ -156,6 +176,7 @@ type Report struct {
 	ControlDrops           uint64
 	ControlDropsCritical   uint64
 	AdapterPanics          uint64
+	SessionTraffic         []SessionTraffic
 	SendErrors             uint64
 	KickTimeout            uint64
 	KickLoading            uint64
@@ -206,8 +227,8 @@ func (m *Metrics) Snapshot(interval time.Duration) Report {
 		AuthAccepted:           m.authAccepted, AuthRejected: m.authRejected,
 		AuthRateLimited: m.authRateLimit,
 		BadDatagrams:    m.badDatagrams, UnknownSession: m.unknownSession,
-		AdapterPanics: m.adapterPanics,
-		ControlDrops:  m.controlDrops, ControlDropsCritical: m.controlDropsCritical,
+		AdapterPanics: m.adapterPanics, SessionTraffic: m.sessionTraffic,
+		ControlDrops: m.controlDrops, ControlDropsCritical: m.controlDropsCritical,
 		SendErrors:  m.sendErrors,
 		KickTimeout: m.kickTimeout, KickLoading: m.kickLoading,
 		KickDuplicate: m.kickDuplicate,
