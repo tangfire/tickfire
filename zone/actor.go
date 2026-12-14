@@ -217,6 +217,15 @@ func (a *Actor) handleAuth(msg ControlMessage, tick uint32) {
 		return
 	}
 	addr := msg.From.String()
+	// Idempotent handshake: the same socket re-sent AUTH before its WELCOME
+	// arrived (a lossy link). Resend the pending WELCOME instead of consuming
+	// the ticket's single-use nonce, which would reject the retry as a replay.
+	if oldID, ok := a.byAddr[addr]; ok {
+		if old := a.sessions[oldID]; old != nil && old.State == StateAuthenticated {
+			a.resendWelcome(old, tick)
+			return
+		}
+	}
 	if !a.allowAuth(addr) {
 		a.m.IncAuthRateLimit()
 		a.sendReject(msg.From, protocol.RejectRateLimit, "too many attempts")
@@ -260,6 +269,24 @@ func (a *Actor) handleAuth(msg ControlMessage, tick uint32) {
 		NetID:      0, // assigned on READY
 		ZoneID:     a.cfg.ZoneID,
 		Name:       who.CharacterName,
+	}
+	data, err := protocol.EncodeWelcome(a.header(protocol.MsgWelcome, s), welcome)
+	if err != nil {
+		a.log.Error("encode welcome", "err", err)
+		return
+	}
+	a.sendTo(s, data)
+}
+
+// resendWelcome answers a duplicate AUTH from the same socket with a fresh
+// WELCOME for the session that AUTH already created.
+func (a *Actor) resendWelcome(s *Session, tick uint32) {
+	welcome := protocol.Welcome{
+		ServerTick: tick,
+		SimVersion: protocol.SimVersion,
+		NetID:      0,
+		ZoneID:     a.cfg.ZoneID,
+		Name:       s.Identity.CharacterName,
 	}
 	data, err := protocol.EncodeWelcome(a.header(protocol.MsgWelcome, s), welcome)
 	if err != nil {
