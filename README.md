@@ -42,6 +42,7 @@ go run ./examples/projectile-arena -addr 127.0.0.1:24705 -zone arena
 | `zone.Runner` | 每 Zone 启动/停止/join：`Start` 拉起 actor+reader，`Stop` 幂等地关 transport 并等待两者退出（端口释放）；`Actor.Done` 覆盖正常停止与 fatal 错误 |
 | `zone.Manager` | 多 Zone 注册表：`StartZone/Zone/ZoneIDs/StopZone/StopAll/DrainZone`；graceful drain 拒新 join、超时强停 |
 | `zone.VisibilityPolicy` | 快照可见性钩子（默认 `AllVisible`，按 recipient 过滤 EntityRecords；网格 AOI 属后续） |
+| `zone.hooks` | `PersistenceHook`（会话起止通知，接在 actor 上）、`ZoneAllocator`/`StaticAllocator`（控制面分配接缝，v1 不进 actor 调用链，见 architecture/DECISIONS.md DR-003） |
 | `zone.Game` | 游戏适配接口（Join/Leave/Step/DrainEvents/OwnState/EntityRecords）；`zone.AdmissionVerifier`（原 TicketVerifier，弃用别名保留至 v1.0）为进区验签接口 |
 | `testkit/netsim` | 传输扰动包装器：可复现的延迟（RTT/2 ± 抖动）、丢包、重复（固定种子），双方向计数供测试断言 |
 | `examples/minimal-zone` | 第二个使用者：移动圆点 + 双客户端 UDP 验收（含扰动链路）+ 30/60Hz 压测 |
@@ -71,6 +72,11 @@ go run ./examples/projectile-arena -addr 127.0.0.1:24705 -zone arena
   inputs_accepted，每 tick 重建快照）；Auth 报文早于 session 不计入。
 - **Tick 调度**：落后记录 lag，超过 3 个周期重基线、不无限追帧；tick 分位数只
   统计非零样本（`TickZeroSamples` 单列），窗口口径用 `SetTickWindow` 预分配环。
+- **扩展钩子**：`Config.Persistence`（`PersistenceHook` 会话起止通知，nil 关闭，
+  实现须非阻塞）、`Config.NeutralInput`（静默 tick 的 neutral-input policy，
+  nil = 默认替代行为不变）、`zone.ZoneAllocator`（控制面寻址接缝）。
+  验签接口按合同命名为 `zone.AdmissionVerifier`（`TicketVerifier` 为弃用
+  别名，保留至 v1.0）。
 
 ## 职责边界（诚实声明）
 

@@ -8,9 +8,11 @@ TickFire v1 的规范性架构合同见 TICKFIRE_ARCHITECTURE.md。本文件的�
 
     tickfire/
       go.mod
+      .github/workflows/ci.yml   # Linux/Windows go test + race + 三平台 build
       transport/
         transport.go             # 传输接口 + 标准库 UDP 实现（v1 合并为单文件，
                                  # 原草案的 udp/ 子包未拆——见 IMPLEMENTATION_GAP §2）
+        transport_test.go        # 收发/统计/Close 唤醒阻塞读单测
       protocol/
         protocol.go              # 常量、header/消息类型
         codec.go                 # 编解码、大小/类型/畸形拒绝、黄金向量
@@ -19,8 +21,9 @@ TickFire v1 的规范性架构合同见 TICKFIRE_ARCHITECTURE.md。本文件的�
         runner.go                # 每Zone启动/停止/join（goroutine 等待）
         actor.go                 # 一个Zone单写者与固定Tick（含 fatal 恢复）
         session.go               # session/address/流量与速率窗口
-        input_queue.go           # bounded tick input queue
+        input_queue.go           # bounded tick input queue + neutral-input policy
         visibility.go            # VisibilityPolicy（默认 all-visible）
+        hooks.go                 # PersistenceHook / ZoneAllocator 最小接口
         metrics.go               # tick分位数/计数/per-client 流量
       testkit/
         netsim/                  # 可复现网络扰动（延迟/抖动/丢包/重复）
@@ -29,6 +32,7 @@ TickFire v1 的规范性架构合同见 TICKFIRE_ARCHITECTURE.md。本文件的�
         projectile-arena/        # 第三个玩法：服务器权威投射物竞技场
       architecture/
         IMPLEMENTATION_GAP.md     # 审计差距与修复记录
+        DECISIONS.md             # 决策记录（冲突决议 + 兼容方案）
 
     eldmark-online/
       godot-client/              # 从上游复制的Eldmark Godot客户端副本

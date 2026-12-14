@@ -86,7 +86,43 @@ GOOS=linux|windows|darwin go build ./...  # 三平台通过
 - **scheduler/session速率/transport 的独立单测**（原 P1-9）仍缺：scheduler 有界追赶、
   输入200/s与 auth60/min 限速、UDP 收发关闭——目前由行为测试间接覆盖，列回 P2。
 
-## 1. 逐项审计
+## 0c. Phase A API 收尾记录（2026-12-14，分支 v1/api-stabilize）
+
+| 项 | 提交 | 代码文件 | 测试 |
+|---|---|---|---|
+| transport ctx 决策（P1-7） | `07af64b` | `architecture/DECISIONS.md`（新增，DR-001）、`docs/ARCHITECTURE_V1.md` §6 修订、根 TICKFIRE_ARCHITECTURE.md 同步、本文件 §2/P1-7 | 零代码变更；关闭语义证据=既有 `zone/runner_test.go` |
+| AdmissionVerifier 命名（P2-18） | `b06ce12` | `zone/game.go`（改名 + 弃用别名 `TicketVerifier = AdmissionVerifier`）、`zone/actor.go`（Config 字段类型）、README 术语 | `zone/admission_test.go`：别名双向赋值编译锁定（v1.0 移除时一并删除） |
+| PersistenceHook/allocator 最小接口（P2-19） | `4bfaa7b` | `zone/hooks.go`（两接口 + StaticAllocator）、`zone/actor.go`（`Config.Persistence` 接线：handleReady→OnSessionStart、removeSession→OnSessionEnd 于 Game.Leave 之前，nil 关闭） | `zone/hooks_test.go`：READY 起止通知各恰一次、未入区 session 不通知、重复 teardown 幂等、kick 路由带 reason；StaticAllocator 拒绝/显式 zone/哈希确定性 |
+| neutral-input policy（P2-18） | `4880069` | `zone/input_queue.go`（`NeutralInputPolicy` + `DefaultNeutralInput` + `SetNeutralPolicy`；队列仍拥有 Tick 与 BtnSubstitut 两字段）、`zone/actor.go`（`Config.NeutralInput` → handleReady 安装） | `zone/neutral_policy_test.go` 3 项：默认边界（静默 ≤6 tick 重复移动、第 7 tick 清零、按钮保持、Tick 正确）、自定义策略收到 (last,tick,silent) 且 nil 恢复默认、Config→Step 端到端；既有静默行为测试不变 |
+| codec 序号绕回（P2-14） | `745c3a0` | `protocol/codec_test.go` | `TestSequenceWraparoundRoundTrip`：header seq/ack/ackBits、input ticks、snapshot ServerTick/InputAckTick/ActionTick/RespawnTick、event/event-ack seq、welcome/pong tick @MaxUint32 + LE 黄金字节 |
+| 层2 独立单测（P1-9） | `965de95` | `zone/scheduler_test.go`、`zone/rate_limit_test.go`、`transport/transport_test.go` | scheduler 3（准点、小超界单次追赶不重基、>3×interval 重基线+lag 统计）；限速 3（auth 60/min 预算+过限窗口重置、handleAuth 过限→RejectRateLimit+计数、输入批 200/s 上限恰 200 接受+1 拒绝）；transport 3（双向收发+统计、Close 唤醒阻塞读≤2s+幂等+关闭后 Send、非 UDP 地址 SendErrors） |
+| CI + race（P2-11） | `1b5ccd6` | `.github/workflows/ci.yml`（ubuntu/windows test+gofmt+vet+两 example 独立步骤、linux race、三平台 build）、`.gitattributes`（text→LF） | CI run `49312704494` 全绿：test(ubuntu)✓、test(windows)✓、race(linux)✓ 1m01s、cross-build✓（本机无 C toolchain，race 只在 CI 跑） |
+
+**Phase A 门禁命令与结果（2026-12-14）**：
+
+```bash
+cd tickfire
+gofmt 内容检查（CR 不敏感 diff）            # 无真实差异
+go vet ./...                                # 通过
+go test -count=1 -v ./...                   # 68 PASS / 0 FAIL（--- PASS/--- FAIL 行计数：
+                                            #   zone41、minimal-zone6、projectile-arena6、
+                                            #   protocol8、netsim4、transport3）
+GOOS=linux|windows|darwin go build ./...    # 三平台通过
+# 兼容：eldmark-online/go-zone-server go vet ./... && go build ./... 通过（别名兼容，eldmark 零改动）
+# CI：gh run 49312704494（push v1/api-stabilize）—— ubuntu+windows test、
+#     linux -race（1m01s）、cross-build 全部通过
+```
+
+### §3 P2 状态更新（Phase A 后）
+
+- ✅ 已关闭：P2-11（CI+race）、P2-14（序号绕回）、P2-18（verifier 命名 + neutral policy）、
+  P2-19（PersistenceHook/allocator）、P1-7（transport ctx，DR-001）、P1-9（层2 单测）。
+- P2-16 结构树/接口名文档修正：结构树与 B5 已随 P1 更新，本阶段补 hooks/DECISIONS/CI 行。
+- 仍开放（发布阶段处理）：P2-12（CHANGELOG 增补、SemVer tag、eldmark `replace`→tag）、
+  P2-15（README quickstart/扩展指南/非目标）、P2-17（buffer ownership/阻塞语义集中成文）。
+- 其余仍开放：单 socket session router、drain NOTICE、网格 AOI（下一阶段）、
+  `-race` 本机环境（已由 CI 承担）。
+
 
 ### 1.1 Zone/transport 生命周期与组件边界（合同 §2、§3）
 
@@ -225,15 +261,15 @@ GOOS=linux|windows|darwin go build ./...  # 三平台通过
 
 ### P2 —— 发布、运维与泛化
 
-11. CI：`.github/workflows` Windows/Linux `go test` + 支持 C toolchain 的 race job。〔§12.8〕
+11. ✅ CI：`.github/workflows` Windows/Linux `go test` + race job（见 §0c，run 49312704494）。〔§12.8〕
 12. CHANGELOG + SemVer tag；eldmark `replace` → 明确 tag 的发布路径；wire 兼容范围声明。〔§11〕
-13. 第三个非 Eldmark 玩法 example（泛化验证，MIGRATION_PLAN 要求）。〔§13〕
-14. codec 序号 u32 绕回测试；未来浮点字段的 NaN/Inf 守卫。〔§12 层1〕
+13. 第三个非 Eldmark 玩法 example（泛化验证，MIGRATION_PLAN 要求）。〔§13〕（✅ P1 已完成，见 §0b）
+14. ✅ codec 序号 u32 绕回测试（见 §0c）；未来浮点字段的 NaN/Inf 守卫（仍开放）。〔§12 层1〕
 15. README 补 quickstart/协议/安全边界/扩展指南/非目标（§13 清单）。
 16. 蓝图结构与本文 §2 冲突表的文档修正（目录、B5 接口名）。
 17. buffer ownership/阻塞语义/错误分类集中成文（§13）。
-18. neutral-input policy 与 TicketVerifier→AdmissionVerifier 命名决策。
-19. PersistenceHook/allocator 最小接口 + fake（§7）。
+18. ✅ neutral-input policy 与 TicketVerifier→AdmissionVerifier 命名决策（见 §0c、DR-002）。〔§7/§4〕
+19. ✅ PersistenceHook/allocator 最小接口 + fake（见 §0c、DR-003）。〔§7〕
 
 ## 4. 已知环境限制（不计入代码缺口，但影响验收）
 
