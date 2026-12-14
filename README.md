@@ -1,5 +1,7 @@
 # TickFire: Go Dedicated Zone Runtime
 
+[![ci](https://github.com/tangfire/tickfire/actions/workflows/ci.yml/badge.svg)](https://github.com/tangfire/tickfire/actions/workflows/ci.yml)
+
 求职项目一。可复用的 Go 专用 Zone server 运行时，面向高频实时动作游戏的权威模拟职责：
 UDP transport、版本化二进制协议、单写者 Zone actor、固定 Tick、玩家输入队列、状态快照、
 事件、metrics 与测试工具。账号、匹配、社交、存档不在此框架内——那是 Nakama 的职责
@@ -8,6 +10,26 @@ UDP transport、版本化二进制协议、单写者 Zone actor、固定 Tick、
 代码从 Eldmark Online（项目二）的真实移动/攻击链路中抽取，通过三个独立使用者验证接口：
 `examples/minimal-zone`（移动圆点）、`examples/projectile-arena`（投射物竞技场）与
 `eldmark-online/go-zone-server`（Eldmark 玩法适配）。
+
+## Quickstart
+
+要求 Go 1.23+（go.mod 声明 1.23.2），零第三方依赖。
+
+```bash
+git clone https://github.com/tangfire/tickfire && cd tickfire
+go test ./...                                        # 全部单测 + 两个 example 的 UDP 端到端
+go run ./examples/minimal-zone -addr 127.0.0.1:24702 -zone minimal
+# 另开终端以 CLIENT_AUTH(ticket="dev:Ana") 入区；协议见根目录 PROTOCOL.md
+```
+
+作为依赖引用（发布配置，不使用本地 replace）：
+
+```go
+require github.com/tangfire/tickfire v0.2.0
+```
+
+每次 push/PR 的 CI（`.github/workflows/ci.yml`）跑 Linux/Windows 测试与
+gofmt/vet、两个 example 的独立测试步骤、Linux `-race` 和三平台交叉构建。
 
 ## 构建与测试
 
@@ -77,6 +99,44 @@ go run ./examples/projectile-arena -addr 127.0.0.1:24705 -zone arena
   nil = 默认替代行为不变）、`zone.ZoneAllocator`（控制面寻址接缝）。
   验签接口按合同命名为 `zone.AdmissionVerifier`（`TicketVerifier` 为弃用
   别名，保留至 v1.0）。
+- **buffer ownership 与阻塞语义**：`ReadDatagram` 返回的 `Data` 由 transport
+  分配、归调用方所有；`Send` 把 datagram 写入内核缓冲后即返回（不保证送达、
+  不做应用层重试），可靠事件靠 event lane 的有界重传+ACK。tick 内发送是同步
+  UDP write——正常不阻塞，对端缓冲打满时可能短暂阻塞（已知限制；tick 内异步
+  发送队列属后续）。取消原语是 `Close`（DR-001，唤醒阻塞读并 join）。
+
+## 扩展指南（接入一个新玩法）
+
+1. **实现 `zone.Game`**（zone/game.go）：`Join`（READY 时建实体，可拒绝）、
+   `Leave`（幂等）、`Step`（每 tick 恰一次，不读时钟、不做网络 IO）、
+   `DrainEvents`（每事件只取一次）、`OwnState`、`EntityRecords`（快照期间只读）。
+   游戏规则（移动/战斗/AI/掉落）全部留在实现里，TickFire 不含任何玩法逻辑。
+2. **实现 `zone.AdmissionVerifier`**：校验短期 ticket（签名/过期/zone/防重放），
+   返回 `zone.Identity` 与 `protocol.Reject*` 码；密钥只留服务端。
+3. **装配**：`transport.ListenUDP(addr)` → `zone.NewActor(Config{...}, game, tx)`
+   → `zone.Start(tx, actor)`；停服用 `runner.Stop()`（join actor+reader 并释放
+   端口）。多 Zone 用 `zone.Manager`（`StartZone/DrainZone/StopAll`）。
+4. **按需接可选钩子**（Config 字段，nil 全部等于现行为）：`Visibility`
+   （`AllVisible` 默认，或 `GridAOI(cellSize, view, posProvider)`）、
+   `NeutralInput`、`Persistence`、`MaxSessions/TickRate/Logger/Metrics`；
+   `zone.ZoneAllocator` 给 launcher/控制面选 Zone 地址。
+5. **验收阶梯**：Game 单测 → fake transport+fake game 锁 tick 顺序
+   （参考 zone/actor_order_test.go）→ 双客户端真实 UDP e2e
+   （参考两个 example）→ 需要时用 `testkit/netsim` 加扰动复跑。
+
+## 协议与安全边界
+
+- **wire 协议**：26 字节小端 header + 类型化 payload，DRAFT v1；黄金向量由
+  Go（`protocol/codec_test.go`，含 u32 序号绕回）与 Godot 客户端测试双端锁定；
+  最大 datagram 1200B，解码拒绝错误长度/未知类型/截断/超限输入。
+- **逻辑 lane**：input（tick 窗口/去重/替代）、state（快照可被更新覆盖）、
+  event（有界重传 + EVENT_ACK + seq 去重）、control（AUTH/READY/LEAVE/PING，
+  关键队列优先、满载有定义回退）。
+- **安全边界**：票据验签在游戏侧 `AdmissionVerifier` 完成；TickFire 不接触
+  签名密钥、日志不打印 ticket/secret；每地址 auth 限速、每会话输入速率限制、
+  所有队列有界；adapter panic 被恢复为受控停 Zone（进程存活）。
+- **版本**：Go module 走 SemVer + CHANGELOG；协议 `Version`/`SimVersion`
+  独立于 module 版本，握手时校验兼容范围。
 
 ## 职责边界（诚实声明）
 
@@ -100,6 +160,10 @@ go run ./examples/projectile-arena -addr 127.0.0.1:24705 -zone arena
 - docs/ARCHITECTURE_V1.md 定义 TickFire v1 的模块职责、Tick 顺序、Game adapter、网络、AOI、可靠性和验收标准。
 - docs/DEVELOPMENT_BLUEPRINT.md 提供代码目录、实现顺序、消息协议草案与测试步骤
   （与架构合同冲突处已按现行代码修正，冲突记录见 architecture/IMPLEMENTATION_GAP.md）。
-- v1 工作在 `v1/...` 分支推进：审计（v1/framework-audit）→ P0 修复 → 运行时能力
-  （v1/p1-runtime）→ 第三个示例（v1/projectile-example），差距清单与剩余问题
-  见 architecture/IMPLEMENTATION_GAP.md。
+- architecture/DECISIONS.md 记录冲突决议与兼容方案（transport ctx、verifier
+  命名、allocator 接缝、AOI 形态）；IMPLEMENTATION_GAP.md 按阶段记录修复与门禁。
+- v1 工作按分支推进并已合并 main 发布 **v0.2.0**：审计（v1/framework-audit）→
+  P0 → 运行时能力（v1/p1-runtime）→ 第三个示例（v1/projectile-example）→
+  API 收尾（v1/api-stabilize）→ 网格 AOI（v1/aoi-grid）→ 发布（v1/release-prep）。
+  剩余框架缺口（单 socket 路由、drain NOTICE、进入/离开 AOI 事件、大世界空间
+  索引等）见 architecture/IMPLEMENTATION_GAP.md。
