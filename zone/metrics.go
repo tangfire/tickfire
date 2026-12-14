@@ -14,7 +14,7 @@ type Metrics struct {
 	start time.Time
 
 	ticks      uint64
-	tickDurs   []time.Duration // ring buffer of the last TickWindow NON-ZERO samples
+	tickDurs   []time.Duration // ring of NON-ZERO samples (capacity TickWindow or SetTickWindow)
 	tickDurIdx int
 	// zeroSamples counts ticks whose measured duration was 0 because the
 	// machine's clock granularity is coarser than the step (observed on this
@@ -66,7 +66,7 @@ func (m *Metrics) ObserveTick(d time.Duration, lag time.Duration, lagReset bool,
 	if d == 0 {
 		m.zeroSamples++
 	} else {
-		m.tickDurs[m.tickDurIdx%TickWindow] = d
+		m.tickDurs[m.tickDurIdx%len(m.tickDurs)] = d
 		m.tickDurIdx++
 	}
 	if lag > m.maxLag {
@@ -116,12 +116,15 @@ func (m *Metrics) SetSessions(n int) {
 
 // Report is a point-in-time copy for the metrics endpoint.
 type Report struct {
-	Uptime                 time.Duration
-	Ticks                  uint64
-	TickP50                time.Duration
-	TickP95                time.Duration
-	TickP99                time.Duration
-	TickMax                time.Duration
+	Uptime  time.Duration
+	Ticks   uint64
+	TickP50 time.Duration
+	TickP95 time.Duration
+	TickP99 time.Duration
+	TickMax time.Duration
+	// TickSamples is how many non-zero durations the percentiles were
+	// computed from (0 until the first sample).
+	TickSamples            uint64
 	TickZeroSamples        uint64
 	LagResets              uint64
 	MaxLag                 time.Duration
@@ -159,6 +162,22 @@ func (m *Metrics) ResetTickPercentiles() {
 	m.tickDurIdx = 0
 }
 
+// SetTickWindow sizes the tick-duration ring and clears it, so a measurement
+// window can capture EVERY non-zero sample of that window: the default
+// TickWindow keeps only the most recent 1024 ticks (~17 s at 60 Hz), which
+// silently turns a long window's percentiles into tail-only statistics.
+// n <= 0 restores the default size. Pair it with the start of the window
+// (counters are not touched).
+func (m *Metrics) SetTickWindow(n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if n <= 0 {
+		n = TickWindow
+	}
+	m.tickDurs = make([]time.Duration, n)
+	m.tickDurIdx = 0
+}
+
 // Snapshot computes the current report including tick percentiles.
 func (m *Metrics) Snapshot(interval time.Duration) Report {
 	m.mu.Lock()
@@ -180,9 +199,10 @@ func (m *Metrics) Snapshot(interval time.Duration) Report {
 	}
 	r.TickZeroSamples = m.zeroSamples
 	n := m.tickDurIdx
-	if n > TickWindow {
-		n = TickWindow
+	if n > len(m.tickDurs) {
+		n = len(m.tickDurs)
 	}
+	r.TickSamples = uint64(n)
 	if n == 0 {
 		return r
 	}
