@@ -35,6 +35,29 @@ func (l *orderLog) index(s string) int {
 	return -1
 }
 
+// indexCond returns the index of the first entry satisfying cond.
+func (l *orderLog) indexCond(cond func(string) bool) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i, e := range l.entries {
+		if cond(e) {
+			return i
+		}
+	}
+	return -1
+}
+
+// sendEntry matches "send <type> <session> <tick>" entries.
+func sendEntry(typ uint8, tick uint32) func(string) bool {
+	wantType := fmt.Sprintf("send %d ", typ)
+	wantTick := fmt.Sprintf(" %d", tick)
+	return func(e string) bool {
+		return len(e) > len(wantType)+len(wantTick) &&
+			e[:len(wantType)] == wantType &&
+			e[len(e)-len(wantTick):] == wantTick
+	}
+}
+
 func (l *orderLog) count(prefix string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -180,7 +203,7 @@ func (f *fakeTransport) Send(to transport.Addr, data []byte) error {
 	if f.nowTick != nil {
 		tick = f.nowTick()
 	}
-	f.log.add(fmt.Sprintf("send %d %d", hdr.Type, tick))
+	f.log.add(fmt.Sprintf("send %d %d %d", hdr.Type, hdr.SessionID, tick))
 	return nil
 }
 
@@ -299,7 +322,14 @@ func startWiredZone(t *testing.T) (*Runner, *fakeTransport, *Actor, *fakeGame, *
 	r := Start(tx, actor)
 	t.Cleanup(r.Stop)
 	c := &wireClient{t: t, f: tx}
+	completeHandshake(t, tx, l, c, g, 1)
+	return r, tx, actor, g, l, c
+}
 
+// completeHandshake runs AUTH -> WELCOME -> READY -> JOIN for one client.
+func completeHandshake(t *testing.T, tx *fakeTransport, l *orderLog,
+	c *wireClient, g *fakeGame, wantJoins int) {
+	t.Helper()
 	c.auth("dev:Ana")
 	waitFor(t, "WELCOME", 2*time.Second, func() bool {
 		return l.count(fmt.Sprintf("send %d ", protocol.MsgWelcome)) > 0
@@ -308,9 +338,9 @@ func startWiredZone(t *testing.T) (*Runner, *fakeTransport, *Actor, *fakeGame, *
 	l.mu.Lock()
 	var session uint64
 	for _, e := range l.entries {
-		var typ uint8
-		var sess uint64
-		if n, _ := fmt.Sscanf(e, "send %d %d", &typ, &sess); n == 2 && typ == protocol.MsgWelcome {
+		var typ, sess, sendTick uint64
+		if n, _ := fmt.Sscanf(e, "send %d %d %d", &typ, &sess, &sendTick); n == 3 &&
+			uint8(typ) == protocol.MsgWelcome {
 			session = sess
 		}
 	}
@@ -323,7 +353,6 @@ func startWiredZone(t *testing.T) (*Runner, *fakeTransport, *Actor, *fakeGame, *
 	waitFor(t, "JOIN", 2*time.Second, func() bool {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		return g.joinCalls == 1
+		return g.joinCalls == wantJoins
 	})
-	return r, tx, actor, g, l, c
 }

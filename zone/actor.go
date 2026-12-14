@@ -108,6 +108,9 @@ type Actor struct {
 
 	// done is closed when Run exits, through Stop or a fatal adapter error.
 	done chan struct{}
+
+	// draining blocks new joins (graceful drain, contract section 10).
+	draining atomic.Bool
 }
 
 type rateWindow struct {
@@ -211,6 +214,14 @@ func (a *Actor) safeStep() (err error) {
 // Done is closed when the tick loop exits (Stop or fatal adapter error).
 func (a *Actor) Done() <-chan struct{} { return a.done }
 
+// SetDraining switches the zone into graceful drain: new AUTH attempts are
+// rejected with RejectFull and new READYs are refused, while sessions
+// already in the world keep playing until they leave (or are timed out).
+func (a *Actor) SetDraining(v bool) { a.draining.Store(v) }
+
+// Draining reports whether the zone is draining.
+func (a *Actor) Draining() bool { return a.draining.Load() }
+
 // step is one full tick in the canonical order: control -> inputs -> simulate
 // -> events -> snapshots -> retransmits -> housekeeping.
 func (a *Actor) step() {
@@ -273,6 +284,12 @@ func (a *Actor) handleAuth(msg ControlMessage, tick uint32) {
 	_, authMsg, err := protocol.DecodeAuth(msg.Payload)
 	if err != nil {
 		a.m.IncAuthRejected()
+		return
+	}
+	// Graceful drain: refuse new joins explicitly (never silently).
+	if a.draining.Load() {
+		a.m.IncAuthRejected()
+		a.sendReject(msg.From, protocol.RejectFull, "zone draining")
 		return
 	}
 	addr := msg.From.String()
@@ -358,6 +375,13 @@ func (a *Actor) resendWelcome(s *Session, tick uint32) {
 func (a *Actor) handleReady(id uint64, tick uint32) {
 	s := a.sessions[id]
 	if s == nil || s.State != StateAuthenticated {
+		return
+	}
+	// Drain started after this session authenticated: do not create its
+	// entity (a "new join"); the client times out on the missing spawn and
+	// reconnects to another zone or later.
+	if a.draining.Load() {
+		a.removeSession(s, tick, protocol.DespawnKick, "zone draining")
 		return
 	}
 	entity, ok := a.game.Join(tick, s.Identity)

@@ -66,8 +66,8 @@ func TestTickOrderLocked(t *testing.T) {
 	// 3. Same-tick order: Step -> drain -> event send -> snapshot send. The
 	// pendingForce snapshot goes out in the same tick as the join.
 	di := l.index(fmt.Sprintf("drain %d", joinTick))
-	ei := l.index(fmt.Sprintf("send %d %d", protocol.MsgEvent, joinTick))
-	pi := l.index(fmt.Sprintf("send %d %d", protocol.MsgSnapshot, joinTick))
+	ei := l.indexCond(sendEntry(protocol.MsgEvent, joinTick))
+	pi := l.indexCond(sendEntry(protocol.MsgSnapshot, joinTick))
 	if di < 0 || ei < 0 || pi < 0 {
 		t.Fatalf("missing entries: drain=%d event=%d snapshot=%d", di, ei, pi)
 	}
