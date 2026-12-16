@@ -33,6 +33,24 @@ type bot struct {
 	seenSeq    map[uint32]bool
 	closed     chan struct{}
 	once       sync.Once
+
+	// asm reassembles sharded snapshot frames exactly like the GDScript
+	// client (protocol.SnapshotAssembler), so a >55-record frame arrives
+	// as parts and is only handed to snapshots when complete. recvLoop is
+	// its single writer.
+	asm *protocol.SnapshotAssembler
+	// frameBytes/frameParts accumulate datagram sizes per pending tick;
+	// frameStats records every completed frame (wire contract evidence).
+	frameBytes map[uint32]int
+	frameStats []frameStat
+}
+
+// frameStat is one completed snapshot frame as the client saw it.
+type frameStat struct {
+	Tick    uint32 `json:"tick"`
+	Parts   int    `json:"parts"`
+	Records int    `json:"records"`
+	Bytes   int    `json:"bytes"`
 }
 
 func newBot(t testing.TB, addr *net.UDPAddr) *bot {
@@ -48,7 +66,9 @@ func newBotMode(t testing.TB, addr *net.UDPAddr, autoAck bool) *bot {
 		t.Fatal(err)
 	}
 	b := &bot{conn: conn, closed: make(chan struct{}), autoAck: autoAck,
-		seenSeq: make(map[uint32]bool)}
+		seenSeq:    make(map[uint32]bool),
+		asm:        protocol.NewSnapshotAssembler(),
+		frameBytes: make(map[uint32]int)}
 	go b.recvLoop()
 	t.Cleanup(func() {
 		b.once.Do(func() { close(b.closed); conn.Close() })
@@ -86,7 +106,20 @@ func (b *bot) recvLoop() {
 			}
 		case protocol.MsgSnapshot:
 			if _, s, err := protocol.DecodeSnapshot(buf[:n]); err == nil {
-				b.snapshots = append(b.snapshots, s)
+				b.frameBytes[s.ServerTick] += n
+				b.asm.Expire(s.ServerTick)
+				if f, ok := b.asm.Push(s); ok {
+					b.completeFrame(f, s.ServerTick)
+				}
+			}
+		case protocol.MsgSnapshotPart:
+			if _, p, err := protocol.DecodeSnapshotPart(buf[:n]); err == nil {
+				tick := p.Snap.ServerTick
+				b.frameBytes[tick] += n
+				b.asm.Expire(tick)
+				if f, ok := b.asm.PushPart(p); ok {
+					b.completeFrame(f, tick)
+				}
 			}
 		case protocol.MsgEvent:
 			if _, e, err := protocol.DecodeEvent(buf[:n]); err == nil {
@@ -118,6 +151,19 @@ func (b *bot) recvLoop() {
 		}
 		b.mu.Unlock()
 	}
+}
+
+// completeFrame hands an assembled frame to the app and records its wire
+// stats (caller holds b.mu).
+func (b *bot) completeFrame(f protocol.AssembledFrame, tick uint32) {
+	b.snapshots = append(b.snapshots, f.Snapshot)
+	b.frameStats = append(b.frameStats, frameStat{
+		Tick:    tick,
+		Parts:   f.Parts,
+		Records: len(f.Snapshot.Entities),
+		Bytes:   b.frameBytes[tick],
+	})
+	delete(b.frameBytes, tick)
 }
 
 // maxEventSeq reports the highest seq seen so far (caller holds b.mu).

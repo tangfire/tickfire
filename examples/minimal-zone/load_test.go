@@ -84,7 +84,7 @@ type loadReport struct {
 func loadBotLoop(b *bot, idx int, deadline time.Time, batches, failed *atomic.Uint64) {
 	prevTick := uint32(0)
 	var nextTick uint32
-	lastAck := uint32(0)
+	ackCursor := 0
 	moveY := int8(127)
 	if idx%2 == 1 {
 		moveY = -127
@@ -96,17 +96,21 @@ func loadBotLoop(b *bot, idx int, deadline time.Time, batches, failed *atomic.Ui
 		if n > 0 {
 			snapTick = b.snapshots[n-1].ServerTick
 		}
-		var evSeq uint32
-		if m := len(b.events); m > 0 {
-			evSeq = b.events[m-1].Seq
+		// Per-event ACK: ack EVERY arrival not acked yet — each ack
+		// removes exactly that seq server-side, and acking only the newest
+		// seq leaves the rest on the retransmit rotation forever.
+		var ackSeqs []uint32
+		if m := len(b.events); m > ackCursor {
+			for i := ackCursor; i < m; i++ {
+				ackSeqs = append(ackSeqs, b.events[i].Seq)
+			}
+			ackCursor = m
 		}
 		b.mu.Unlock()
-		if evSeq > lastAck {
+		for _, seq := range ackSeqs {
 			if data, err := protocol.EncodeEventAck(b.nextHeader(protocol.MsgEventAck),
-				protocol.EventAck{Seq: evSeq}); err == nil {
-				if b.send(data) == nil {
-					lastAck = evSeq
-				}
+				protocol.EventAck{Seq: seq}); err == nil {
+				_ = b.send(data)
 			}
 		}
 		if snapTick == 0 {
