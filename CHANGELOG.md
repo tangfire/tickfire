@@ -1,5 +1,65 @@
 # Changelog
 
+## v0.3.0 — 2026-12-16 复制预算与事件 ACK 语义（breaking wire，分支 v1/replication-budget）
+
+> 协议 **DRAFT v2**（`protocol.Version` 1→2）：快照超单包预算时分片发送，
+> `EVENT_ACK` 从累计语义改为逐事件语义。wire 布局对既有消息保持不变，
+> 但语义与新消息类型是破坏性变更——**v1 客户端不得与 v2 zone 协商**
+> （握手按 Version 拒绝）。module 仍为 0.x：breaking 调整随 minor 发布。
+
+### 修复（P0）
+
+- **快照不再静默降级为空帧**：旧实现第 56 条实体起 `EncodeSnapshot` 超
+  1200 B，actor 把 `Entities` 清 nil 后重发「成功」的 0-entity 快照——
+  实测 55 条=1184 B 正常、56/63/64 条=84 B 空帧、65 条编码错误；64 人
+  负载中所有客户端测量期只收到 0 条实体记录而 tick 指标照常。现在
+  ≤55 条保持原 `MsgSnapshot` 字节；>55 条按记录原序切成
+  `MsgSnapshotPart`（同 tick、同 own-state，每包 ≤55 条 ≤1200 B），
+  完整发出才计入快照计数；编码失败计入 `snapshot_encode_errors` 且
+  **绝不**用空帧替代。
+- **乱序 ACK 不再删除未确认事件**：`EventAck.Seq` 原按「≤ seq 累计删除」
+  加单调水位解释——UDP 下 seq2 先于 seq1 到达时，客户端按到达顺序回的
+  ack2 会把仍在重传集合里的 seq1 永久删除。现改为**逐事件**：只移除被
+  点名的 seq；重复/迟到/seq0/未生成过的 seq 一律 no-op；fanout 在 uint32
+  绕回时跳过 seq0（保留给「未确认」）。
+
+### 新增
+
+- `protocol.MsgSnapshotPart`（0x14）+ `SnapshotPart` +
+  `EncodeSnapshotPart`/`DecodeSnapshotPart`；`EventAck` 文档改为逐事件合同。
+- `protocol.PartitionEntities`：确定性、保序分片（无需分片时返回 nil）。
+- `protocol.SnapshotAssembler`：客户端重组器——按 `ServerTick` 收齐
+  `[0,PartCount)` 才应用整帧、index 序拼接 + NetID 去重、重复片幂等、
+  乱序容忍、陈旧片按有符号 tick 距离丢弃（绕回安全）、缺片帧在被更新帧
+  取代/缓存满/超时（`SnapshotPartTimeoutTicks=6`）时淘汰并计数
+  `MissingParts`，**永不半帧应用**。
+- 预算常量与公式：`SnapshotFixedBytes=84`、`EntityRecordBytes=20`、
+  `MaxSnapshotEntities=55`、`SnapshotPartMetaBytes=2`（未来 AEAD tag 先从
+  `MaxDatagram` 扣除再除）。
+- metrics：`snapshot_parts_sent`、`snapshot_frames_sharded`、
+  `snapshot_encode_errors`。
+
+### 测试
+
+- codec 边界矩阵 0/31/55/56/63/64/65：wire bytes、分片重组还原、坏 meta
+  拒绝；assembler 全语义（首屏收齐/乱序/重复/丢片/旧 tick 含绕回/超时缺片/
+  超大集合不退化为空）。
+- actor 集成：真实帧路径断言无「成功空快照」、无超 MTU datagram、每个
+  分片帧收齐；AOI 实体进出可见集穿过 56 条记录的分片帧。
+- ACK：乱序不删早到事件、重复幂等、丢失→重传→ack 后停转、seq 绕回。
+- minimal-zone netsim（60 ms RTT、±30 ms 抖动、10% 丢、5% 重复、固定种子）：
+  观察者 seq1..17 连续 exactly-once、`EventsDropped=0`、实测重排 2 次、
+  重复到达 2 次。
+
+### 迁移说明（v0.2.0 → v0.3.0）
+
+- 客户端须升到 `Version=2` 并处理 `MsgSnapshotPart`（Eldmark Online 在其
+  m6/movement-collision-audit 阶段跟进升级与解析）。
+- 客户端 ack 规则：**每个收到的事件（含重传副本）都要回 ack**——
+  Godot `GoZoneTransport` 已是该行为（逐 seq 回 ack + `_seen_event_seqs`
+  去重）；只回最大 seq 的旧客户端在逐事件语义下会让更早事件卡在重传里。
+- ≤55 实体的 `MsgSnapshot` 字节布局与 v1 完全一致；`SimVersion` 未变。
+
 ## v0.2.0 — 2026-12-14 API 稳定化 + 最小 AOI（正式发布线）
 
 > v0.1.0 是审计前的首个快照；本版本完成 P0/P1 之后的 API 收尾（Phase A）与

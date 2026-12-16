@@ -98,9 +98,40 @@ Protocol负责版本、长度、类型、序号和typed payload codec。解码�
 逻辑消息lane：
 
 - input lane：tick/sequence窗口，冗余最近输入，过期丢弃；
-- state lane：snapshot可被新状态覆盖，client忽略旧snapshot；
-- event lane：有界重传/ACK和event ID去重，适合spawn/despawn/hit/death；
+- state lane：snapshot可被新状态覆盖，client忽略旧snapshot；记录超过单包预算时按分片发送（见下）；
+- event lane：有界重传 + **逐事件ACK**（EVENT_ACK.Seq 恰好确认该 seq；重复/迟到/未来 seq 的 ack 为 no-op，确认边界永不回退）和event ID去重，适合spawn/despawn/hit/death；客户端必须对每个到达（含重传副本）回 ack，丢失的 ack 由重传+重复ack恢复；
 - control lane：认证、ready、leave、ping、server notice。
+
+### 快照预算与分片（v2 wire 合同）
+
+- **预算**：单 datagram ≤ `MaxDatagram`=1200 B。`MsgSnapshot` 固定块
+  `SnapshotFixedBytes`=84 B（header 26 + 固定 payload 57 + 计数 1）+ 20 B/记录
+  → 单帧最多 `MaxSnapshotEntities`=55 条；`MsgSnapshotPart` 在固定块后插入
+  partIndex/partCount 2 B，同样 55 条/包。未来 AEAD tag 必须先从 `MaxDatagram`
+  扣除再做除法（公式属于合同的一部分）。
+- **超预算行为**：≤55 条发 `MsgSnapshot`（字节与 v1 相同）；>55 条按记录原序
+  切成 `PartCount=ceil(n/55)` 个 `MsgSnapshotPart`——**同一 ServerTick、同一
+  own-state 块**，每包独立可解码且 ≤1200 B；编码/发送失败计入
+  `snapshot_encode_errors` 并且**绝不**用空实体帧替代（禁止静默降级，
+  `snapshot_budget_test` 锁定）。
+- **重组合同**（`protocol.SnapshotAssembler`，客户端组件）：
+  - 按 `ServerTick` 分帧，收齐 `[0,PartCount)` 才整帧应用（首屏补齐）；
+    实体按分片 index 序拼接、NetID 去重（跨片不重复、不丢失）；
+  - 重复片幂等（计数丢弃）、乱序片按 index 归位；
+  - tick 不新于已应用帧的片按**有符号 tick 距离**判陈旧并丢弃（uint32 绕回安全）；
+  - 缺片帧在「更新帧完成 / 缓存满（最旧先淘汰）/ 超时
+    `SnapshotPartTimeoutTicks`=6 tick」时淘汰，缺失片数计入 `MissingParts`，
+    **其记录永不半帧应用**——实体状态由下一完整帧收敛，存在性变化走可靠
+    事件 lane（SPAWN/DESPAWN），不依赖快照半帧；
+  - 单个坏分片：meta 非法（PartCount<2、PartIndex 越界）解码即拒；同 tick
+    meta 冲突在 assembler 计 `ConflictingParts` 并丢该片（帧不完成，由更新帧收敛）。
+- **收件人所有权**：帧是 per-recipient 的（header.SessionID + 各自
+  `VisibilityPolicy` 过滤后的可见集），记录永不含收件人自己；退出/不可见
+  对象不进记录。**POC 边界**：进入/离开可见集目前只体现为记录增减 +
+  全局 spawn/despawn 事件，尚无 per-recipient enter/leave 事件通知、
+  无增量/差量复制（合同 §8 迭代顺序的后续步骤；大规模多 Zone AOI 未实现）。
+- **负载证明口径**：游戏输入 ack 不能替代实体表完整性——负载报告按客户端
+  统计收齐帧数、缺帧率与 wire bytes 分位数（见 §9 与 CHANGELOG v0.3.0）。
 
 当前26字节header和1200字节上限是协议草案，必须由Godot/Go互通、真实payload、路径MTU测试后冻结。
 
@@ -119,6 +150,13 @@ runtime core只依赖AdmissionVerifier、Zone allocator/host config、Persistenc
 迭代顺序为：先保证full snapshot、spawn/despawn/event sequence正确；再增加VisibilityPolicy接口且默认all-visible；然后实现网格/区域AOI；验证visibility进入/离开时spawn/despawn和snapshot仅发可见实体；最后用同负载测bytes/client/tick p99。
 
 AOI是可替换Zone策略。小型实例房可不启用，开放Zone通常需要。框架不强制一种空间划分。
+
+与快照分片的关系（v2）：`VisibilityPolicy.Filter` 先裁剪记录，`PartitionEntities`
+再对**裁剪后**的记录分片——两者正交（AOI 减少记录数，分片保证任何剩余数量
+都不超预算）。分片只保证帧内记录完整；「进入/离开可见集」的语义目前由
+provider 的坐标变化逐帧反映在记录集合里 + 全局 spawn/despawn 事件承载，
+**per-recipient enter/leave 事件通知仍属本节迭代顺序的后续**（POC 边界，
+IMPLEMENTATION_GAP §0f 记录）。
 
 ## 9. Tick、容量与负载报告
 
@@ -145,6 +183,9 @@ AOI是可替换Zone策略。小型实例房可不启用，开放Zone通常需要
 - breaking API变更提升major或提供迁移说明。
 - Eldmark Online最终依赖TickFire明确tag，不以本地replace作为发布配置。
 - golden wire vectors由Go和Godot测试共同锁定。
+- 版本史：**v1** = DRAFT v1（≤55 实体单帧、累计 EVENT_ACK 语义）；
+  **v2**（CHANGELOG v0.3.0）= 快照分片 `MSG_SNAPSHOT_PART` + 逐事件
+  `EVENT_ACK`——v1 客户端与 v2 zone 握手互拒，迁移见 CHANGELOG 迁移说明。
 
 ## 12. 测试分层
 

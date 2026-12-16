@@ -59,3 +59,52 @@
 - 局限（随实现记录）：cell 桶每次 Filter 重建（O(candidates)），定位是
   实例房/小房间规模；大世界的持久化空间索引、进入/离开可见集的事件
   通知（spawn/despawn 消息化）属合同 §8 迭代顺序的后续步骤。
+
+## DR-005 可靠事件 ACK 语义：逐事件而非累计（2026-12-16，resolved）
+
+- 背景（M6-1B 审计 P0）：服务端按「`EventAck.Seq` ≤ n 全部确认」+ 单调
+  水位解释 ACK，而 Godot 客户端按**各事件到达顺序**逐个回 ACK。UDP 乱序
+  下 seq2 先于 seq1 到达时，ACK2 会把仍在重传集合中的 seq1 删除——且水位
+  让迟到的 seq1 无法再进入待确认集合，可靠事件永久丢失。候选：a) 累计
+  基线 + SACK 位图；b) 逐事件 ACK（只移除被点名的 seq）。
+- 决策：**b) —— `EventAck.Seq` 恰好确认该 seq**（zone/actor.go
+  `handleEventAck`）。重复/迟到/seq0/未生成过的 seq 一律 no-op，确认
+  边界不存在故不可能回退；`Session.lastEventAck` 水位删除；fanout 在
+  uint32 绕回时跳过 seq0（seq0 保留为「未确认」）。
+- 理由：真实客户端（Godot `GoZoneTransport`）已经是逐 seq 回 ack +
+  `_seen_event_seqs` 去重的实现——b 方案**零客户端改动**且与其行为一致；
+  SACK 需要扩大 ack 载荷、引入基线/位图状态与回退规则，收益只在 ack
+  合并上（事件本就低频）。丢失的 ACK 由「服务端重传 + 客户端对副本
+  再 ack」恢复（minimal-zone netsim 实测）。
+- 兼容方案：wire 布局不变但语义 breaking → `protocol.Version` 1→2；
+  只回最大 seq 的旧客户端在新语义下会卡住更早事件，迁移说明见
+  CHANGELOG v0.3.0；TickFire 内 load bot 改为逐到达回 ack。
+- 影响面：zone/actor.go、zone/session.go、zone/event_ack_test.go、
+  examples/minimal-zone（bot autoAck + netsim 事件测试）、协议文档 §6。
+- 局限：每事件一个 ack 包（30 B 级）；不实现 ack 合并/SACK 窗口——
+  事件低频（spawn/despawn/hit/death）下不构成带宽问题。
+
+## DR-006 快照超预算：帧内确定性分片（2026-12-16，resolved）
+
+- 背景（M6-1B 审计 P0）：`EncodeSnapshot` 单包上限 1200 B（84+20×n →
+  55 条），第 56 条起 actor 把 `Entities` 清 nil 重发「成功」的 0-entity
+  快照——64 人负载中所有客户端只收到 0 条记录而 tick 指标正常。候选：
+  a) 增量/差量复制；b) AOI 过滤把记录压回预算内；c) 框架提供可组合的
+  packet-budget 分片 API（帧内分片）。
+- 决策：**c) 为主** —— `protocol.PartitionEntities`（确定性保序切块）+
+  `MsgSnapshotPart`（同 tick/own-state 的分片帧）+ 客户端
+  `SnapshotAssembler`（收齐整帧才应用）；actor 对 >55 条自动分片，
+  不存在「删记录」路径。
+- 理由：a) 需要基线/重同步协议与状态发散恢复，复杂度远超本阶段且与
+  「逐帧可重建」要求相悖；b) 是正交优化（AOI 减少记录，但无法保证任何
+  负载都 ≤55 条，且默认 AllVisible 时无效）——分片与 `VisibilityPolicy`
+  组合使用（先 Filter 后 Partition）；c) 逐帧确定性、可单测、wire 合同
+  清晰（§6），并且对 ≤55 条保持 v1 字节不变。
+- 兼容方案：`protocol.Version` 1→2（新消息类型 + breaking）；Eldmark
+  客户端在其 m6 阶段升级依赖并实现分片解析（本阶段不动其客户端协议）。
+- 影响面：protocol/*、zone/actor.go、zone/metrics.go（parts/sharded/
+  encode_errors 三计数）、测试矩阵、README/CHANGELOG/合同 §6 §8。
+- 局限（POC 边界）：仍是全量快照（无差量压缩）；分片无独立可靠性
+  （缺片由下一完整帧收敛 + `MissingParts` 计数，不做片级重传）；
+  AEAD/加密未实现（预算公式已预留 tag 扣除位）；per-recipient
+  enter/leave 事件通知与大规模多 Zone AOI 未实现。

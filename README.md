@@ -126,11 +126,19 @@ go run ./examples/projectile-arena -addr 127.0.0.1:24705 -zone arena
 
 ## 协议与安全边界
 
-- **wire 协议**：26 字节小端 header + 类型化 payload，DRAFT v1；黄金向量由
-  Go（`protocol/codec_test.go`，含 u32 序号绕回）与 Godot 客户端测试双端锁定；
-  最大 datagram 1200B，解码拒绝错误长度/未知类型/截断/超限输入。
-- **逻辑 lane**：input（tick 窗口/去重/替代）、state（快照可被更新覆盖）、
-  event（有界重传 + EVENT_ACK + seq 去重）、control（AUTH/READY/LEAVE/PING，
+- **wire 协议**：26 字节小端 header + 类型化 payload，**DRAFT v2**
+  （v2 = 快照分片 `MSG_SNAPSHOT_PART` + 逐事件 `EVENT_ACK`；v1 消息布局
+  不变，握手按 `Version` 拒绝不匹配方）。黄金向量由 Go
+  （`protocol/codec_test.go`，含 u32 序号绕回与 v2 版本字节）与 Godot
+  客户端测试双端锁定（Godot 侧随 eldmark 仓库升级到 v2）。最大 datagram
+  1200 B，快照预算 `84 + 20×n`：**单帧 ≤55 条实体记录，超出按记录原序
+  切分为 `MSG_SNAPSHOT_PART`**（同 tick/own-state，合同
+  `docs/ARCHITECTURE_V1.md` §6），解码拒绝错误长度/未知类型/截断/超限输入。
+- **逻辑 lane**：input（tick 窗口/去重/替代）、state（快照可被更新覆盖，
+  客户端忽略旧 snapshot；分片帧由 `protocol.SnapshotAssembler` 收齐后整帧
+  应用，缺片由下一完整帧收敛）、
+  event（有界重传 + **逐事件 EVENT_ACK**（每个 seq 单独确认，重复/迟到
+  ack 为 no-op，不回退确认边界）+ seq 去重）、control（AUTH/READY/LEAVE/PING，
   关键队列优先、满载有定义回退）。
 - **安全边界**：票据验签在游戏侧 `AdmissionVerifier` 完成；TickFire 不接触
   签名密钥、日志不打印 ticket/secret；每地址 auth 限速、每会话输入速率限制、
@@ -144,7 +152,9 @@ go run ./examples/projectile-arena -addr 127.0.0.1:24705 -zone arena
   也不宣称未经同机同玩法 benchmark 验证的性能优势。
 - 不含账号/匹配/社交/存档、无缝大世界切区、物理引擎。AOI 只有实例房规模的
   最小 `GridAOI`（每次 Filter 重建 cell 桶，无进入/离开事件通知与持久化空间
-  索引），开放大世界的空间划分仍属游戏侧。
+  索引），开放大世界的空间划分仍属游戏侧。快照分片只解决**帧内**记录超预算
+  的重组；跨帧的 AOI 进入/离开可见集事件通知、增量/差量复制、按兴趣裁剪的
+  spawn/despawn 仍属后续（POC 边界，合同 §6/§8）。
 - 可靠事件用「有界重传 + ack」，不实现通用可靠 UDP/拥塞控制/加密。
 - 空载 tick 工作时长可能低于主机时钟粒度（本机约 0.1–1ms），metrics 以
   `tick_zero_samples` 单列，percentile 只统计非零样本。

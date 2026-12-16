@@ -175,6 +175,40 @@ go test -count=1 ./...                     # auth/game/e2e 全绿（e2e 45.8s）
 - 未来浮点字段的 NaN/Inf 守卫；eldmark 仓库自身的 CI；1.0 前不承诺 API 稳定。
 - §3 状态：P2-12/15/17 ✅ 本阶段关闭；其余开放项见 §3 与各阶段记录。
 
+## 0f. 复制预算与事件 ACK 记录（2026-12-16，分支 v1/replication-budget，tag v0.3.0）
+
+审计来源：`M6-1B-MOVEMENT-AUDIT.md`（P0 两项：56 条实体后整帧降级为零；
+累计 ACK 乱序删除未确认事件）。**本阶段只修 TickFire，eldmark 客户端协议
+在其 m6/movement-collision-audit 阶段跟进**（v0.2.0 tag 与已推送历史不改写）。
+
+| 项 | 提交 | 内容 | 验证 |
+|---|---|---|---|
+| 协议 v2 分片（P0-1 前半） | `4d1cce2` | `protocol.Version` 1→2；`MsgSnapshotPart`(0x14)+`SnapshotPart` codec；`PartitionEntities` 确定性分片；`SnapshotAssembler` 客户端重组（收齐整帧/乱序/重复/陈旧含绕回/超时缺片/NetID 去重）；预算常量 `SnapshotFixedBytes=84`、`MaxSnapshotEntities=55`、`SnapshotPartTimeoutTicks=6`；codec 边界矩阵 0/31/55/56/63/64/65 | `go test ./protocol/`：边界 wire bytes（84/704/1184 单帧；1186+106..286 分片）、坏 meta 拒绝、assembler 全语义 |
+| actor 修复（P0-1 后半 + P0-2） | `2081894` | `sendSnapshot`：>55 条切 `MsgSnapshotPart`，编码失败计 `snapshot_encode_errors` 且**绝不发空帧**（删除「清 nil 重发」路径）；metrics 新增 `snapshot_parts_sent`/`snapshot_frames_sharded`/`snapshot_encode_errors`；`handleEventAck` 改逐事件语义（删 `lastEventAck` 水位），fanout 绕回跳 seq0；三套测试（actor 预算矩阵、ACK 乱序/丢失/绕回、AOI 进出可见集穿分片帧） | `go test ./zone/`：无「成功空快照」、无超 MTU datagram、分片帧逐 tick 收齐、乱序 ack 不删早到事件 |
+| 事件丢包/重复/乱序 e2e | `bbffd1a` | minimal-zone bot `autoAck`（逐到达回 ack，含副本）+ `nextHeader` 加锁；`TestEventAckDeliveryUnderImpairment`（netsim 60ms RTT/±30ms 抖动/10% 丢/5% 重复，种子固定）观察者 seq1..17 exactly-once | 实测：contiguous 1..17、`EventsDropped=0`、客户端重排 2 次、重复到达 2 次、链路 in_drop=7/in_dup=4/out_drop=22/out_dup=6 |
+| 文档与版本 | 本提交 | CHANGELOG v0.3.0（迁移说明：客户端须 v2 + 逐到达 ack）、README 协议/职责边界、合同 §6 快照预算与分片 wire 合同 + §8 正交性 + §11 版本史、DR-005/DR-006 | 与代码行为、测试名一致 |
+
+**门禁命令与结果（2026-12-16）**：
+
+```bash
+gofmt -l .                 # 空（工作树 LF 规范化后）
+go vet ./...               # 通过
+go test -count=1 ./...      # protocol/zone/transport/netsim/examples 全绿
+go test -race -count=1 ./... # 本机无 C toolchain（CGO 不可用）→ 由 CI
+                             # linux race job 承担（同 v0.2.0 口径）
+```
+
+**本阶段后仍开放的框架缺口**：
+
+- 片级可靠性：分片丢失不重传，靠下一完整帧收敛 + `MissingParts` 计数；
+  无增量/差量复制、无 AEAD（预算公式已预留 tag 扣除位）。
+- per-recipient AOI enter/leave 事件通知、持久化空间索引（合同 §8 后续）。
+- 负载报告的「按客户端实体记录分布 / 收齐帧数 / wire bytes 分位数」
+  在 64 人压测阶段（M6-1B 阶段 D）补全到 `TestLoadTickRates`。
+- eldmark 客户端 v2 升级（依赖 tag + `MsgSnapshotPart` 解析 + Godot
+  黄金向量换 v2）在 eldmark 仓库 m6 分支进行。
+- §3 状态：P0 两项本阶段关闭；其余开放项见 §3 与各阶段记录。
+
 ## 1. 逐项审计
 
 ### 1.1 Zone/transport 生命周期与组件边界（合同 §2、§3）
