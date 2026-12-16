@@ -21,17 +21,34 @@ type bot struct {
 	rejects   []protocol.Reject
 	snapshots []protocol.Snapshot
 	events    []protocol.Event
-	closed    chan struct{}
-	once      sync.Once
+	// autoAck acknowledges every event arrival (first-time AND duplicate)
+	// from the receive loop, the way a real client must under per-event ACK
+	// semantics: a lost ack is recovered by the server's retransmit plus
+	// this re-ack. Set before the recv goroutine starts.
+	autoAck bool
+	// reorders counts events that arrived behind a newer seq (UDP reorder);
+	// duplicates counts retransmitted arrivals.
+	reorders   int
+	duplicates int
+	seenSeq    map[uint32]bool
+	closed     chan struct{}
+	once       sync.Once
 }
 
 func newBot(t testing.TB, addr *net.UDPAddr) *bot {
+	return newBotMode(t, addr, false)
+}
+
+// newBotMode is newBot with an explicit auto-ack mode (set before the
+// receive goroutine starts, so the flag is never written concurrently).
+func newBotMode(t testing.TB, addr *net.UDPAddr, autoAck bool) *bot {
 	t.Helper()
 	conn, err := net.DialUDP("udp", nil, addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &bot{conn: conn, closed: make(chan struct{})}
+	b := &bot{conn: conn, closed: make(chan struct{}), autoAck: autoAck,
+		seenSeq: make(map[uint32]bool)}
 	go b.recvLoop()
 	t.Cleanup(func() {
 		b.once.Do(func() { close(b.closed); conn.Close() })
@@ -74,13 +91,51 @@ func (b *bot) recvLoop() {
 		case protocol.MsgEvent:
 			if _, e, err := protocol.DecodeEvent(buf[:n]); err == nil {
 				b.events = append(b.events, e)
+				// Delivery statistics: an arrival behind a newer seq is a
+				// network reorder; a seq already seen is a retransmit.
+				if maxSeen, ok := b.maxEventSeq(); ok && e.Seq < maxSeen {
+					b.reorders++
+				}
+				if b.seenSeq[e.Seq] {
+					b.duplicates++
+				}
+				b.seenSeq[e.Seq] = true
+				if b.autoAck {
+					// Ack this exact seq (per-event ACK contract), including
+					// duplicates so a lost ack can be recovered. The header is
+					// built inline: nextHeader takes b.mu, which we hold.
+					b.seq++
+					ack, err := protocol.EncodeEventAck(protocol.Header{
+						Magic: protocol.Magic, Version: protocol.Version,
+						Type: protocol.MsgEventAck, SessionID: b.sessionID,
+						Sequence: b.seq,
+					}, protocol.EventAck{Seq: e.Seq})
+					if err == nil {
+						_, _ = b.conn.Write(ack)
+					}
+				}
 			}
 		}
 		b.mu.Unlock()
 	}
 }
 
+// maxEventSeq reports the highest seq seen so far (caller holds b.mu).
+func (b *bot) maxEventSeq() (uint32, bool) {
+	var max uint32
+	have := false
+	for seq := range b.seenSeq {
+		if !have || seq > max {
+			max = seq
+			have = true
+		}
+	}
+	return max, have
+}
+
 func (b *bot) nextHeader(t uint8) protocol.Header {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.seq++
 	return protocol.Header{
 		Magic: protocol.Magic, Version: protocol.Version, Type: t,
