@@ -40,6 +40,7 @@ go test -run TestMinimalZoneTwoClients -v ./examples/minimal-zone/
 go test -run TestMinimalZoneImpaired -v ./examples/minimal-zone/   # 80ms RTT ±15ms 抖动 5% 丢包 3% 重复
 go test -run TestProjectileDuelOverUDP -v ./examples/projectile-arena/   # 第三个玩法：投射物对战
 go test -run TestLoadTickRates -v ./examples/minimal-zone/   # 30/60Hz 压测（JSON 落 test-results/load/）
+go test -run TestLoadReplication64 -v ./examples/minimal-zone/   # 64人复制压测：每帧63记录→2分片、assembler 完整性与逐客户端分布
 ```
 
 ## 运行示例
