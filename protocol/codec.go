@@ -110,6 +110,19 @@ type Snapshot struct {
 	Entities      []EntityRecord
 }
 
+// SnapshotPart is one datagram of a sharded snapshot frame (MsgSnapshotPart).
+// The fixed block (ServerTick..Own) is byte-identical to Snapshot's and is
+// built once per frame by the sender, so every part carries the same tick,
+// input ack and own state; Entities is this part's slice of the frame's
+// records. PartIndex/PartCount identify the frame reassembly: PartCount >= 2,
+// PartIndex < PartCount, and the parts of one frame are a deterministic
+// partition of the record list (order preserved, no record in two parts).
+type SnapshotPart struct {
+	Snap      Snapshot
+	PartIndex uint8
+	PartCount uint8
+}
+
 // Event is a server-decided game event (damage, death, spawn...).
 type Event struct {
 	Seq  uint32
@@ -133,7 +146,12 @@ type Event struct {
 	Reason uint8
 }
 
-// EventAck acknowledges reliable-class events up to Seq (inclusive).
+// EventAck acknowledges exactly one reliable-class event by sequence number.
+// It is NOT cumulative: the server removes only the named seq from its
+// pending set, so an ack that overtakes an earlier seq (UDP reordering) can
+// never confirm the earlier one. Clients must ack every event they receive,
+// including retransmitted duplicates (a lost ack is recovered by the
+// server's retransmit + the client's duplicate re-ack).
 type EventAck struct {
 	Seq uint32
 }
@@ -470,58 +488,35 @@ func DecodeInputBatch(b []byte) (Header, InputBatch, error) {
 	return h, in, nil
 }
 
-// EncodeSnapshot builds MsgSnapshot.
-func EncodeSnapshot(h Header, s Snapshot) ([]byte, error) {
-	h.Type = MsgSnapshot
-	if len(s.Entities) > 64 {
-		return nil, ErrBadFieldSize
-	}
-	return encode(h, func(w *writer) error {
-		w.u32(s.ServerTick)
-		w.u32(s.InputAckTick)
-		w.u8(byte(s.InputMargin))
-		w.u16(s.Substitutions)
-		w.u8(s.Flags)
-		w.f32(s.Own.X)
-		w.f32(s.Own.Y)
-		w.f32(s.Own.Z)
-		w.f32(s.Own.VX)
-		w.f32(s.Own.VY)
-		w.f32(s.Own.VZ)
-		w.u16(s.Own.Yaw)
-		w.i16(s.Own.Pitch)
-		w.u8(s.Own.Flags)
-		w.u8(s.Own.Action)
-		w.u32(s.Own.ActionTick)
-		w.u8(s.Own.ComboStep)
-		w.u16(s.Own.Health)
-		w.u16(s.Own.MaxHealth)
-		w.u8(s.Own.Coyote)
-		w.u8(s.Own.JumpBuffer)
-		w.u32(s.Own.RespawnTick)
-		w.u8(uint8(len(s.Entities)))
-		for _, e := range s.Entities {
-			w.u16(e.NetID)
-			w.f32(e.X)
-			w.f32(e.Y)
-			w.f32(e.Z)
-			w.u16(e.Yaw)
-			w.u16(e.Health)
-			w.u8(e.Flags)
-			w.u8(e.Action)
-		}
-		return nil
-	})
+// writeSnapshotFixed emits the snapshot block shared by MsgSnapshot and
+// MsgSnapshotPart: tick/ack/margin/substitutions/flags + the own state.
+func writeSnapshotFixed(w *writer, s Snapshot) {
+	w.u32(s.ServerTick)
+	w.u32(s.InputAckTick)
+	w.u8(byte(s.InputMargin))
+	w.u16(s.Substitutions)
+	w.u8(s.Flags)
+	w.f32(s.Own.X)
+	w.f32(s.Own.Y)
+	w.f32(s.Own.Z)
+	w.f32(s.Own.VX)
+	w.f32(s.Own.VY)
+	w.f32(s.Own.VZ)
+	w.u16(s.Own.Yaw)
+	w.i16(s.Own.Pitch)
+	w.u8(s.Own.Flags)
+	w.u8(s.Own.Action)
+	w.u32(s.Own.ActionTick)
+	w.u8(s.Own.ComboStep)
+	w.u16(s.Own.Health)
+	w.u16(s.Own.MaxHealth)
+	w.u8(s.Own.Coyote)
+	w.u8(s.Own.JumpBuffer)
+	w.u32(s.Own.RespawnTick)
 }
 
-// DecodeSnapshot parses MsgSnapshot.
-func DecodeSnapshot(b []byte) (Header, Snapshot, error) {
-	var s Snapshot
-	h, _, err := decodePayload(Header{Type: MsgSnapshot}, b, func(r *reader) {})
-	if err != nil {
-		return Header{}, Snapshot{}, err
-	}
-	r := &reader{buf: b[HeaderSize:]}
+// readSnapshotFixed parses the block written by writeSnapshotFixed.
+func readSnapshotFixed(r *reader, s *Snapshot) {
 	s.ServerTick = r.u32()
 	s.InputAckTick = r.u32()
 	s.InputMargin = int8(r.u8())
@@ -544,27 +539,142 @@ func DecodeSnapshot(b []byte) (Header, Snapshot, error) {
 	s.Own.Coyote = r.u8()
 	s.Own.JumpBuffer = r.u8()
 	s.Own.RespawnTick = r.u32()
+}
+
+// EncodeSnapshot builds MsgSnapshot. Records beyond the single-datagram
+// budget (MaxSnapshotEntities) fail with ErrTooLarge — callers shard with
+// PartitionEntities + EncodeSnapshotPart instead of dropping records.
+func EncodeSnapshot(h Header, s Snapshot) ([]byte, error) {
+	h.Type = MsgSnapshot
+	if len(s.Entities) > 64 {
+		return nil, ErrBadFieldSize
+	}
+	return encode(h, func(w *writer) error {
+		writeSnapshotFixed(w, s)
+		w.u8(byte(len(s.Entities)))
+		for _, e := range s.Entities {
+			writeEntityRecord(w, e)
+		}
+		return nil
+	})
+}
+
+// EncodeSnapshotPart builds MsgSnapshotPart: one MTU-sized slice of a
+// sharded snapshot frame (see SnapshotPart for the partition contract).
+func EncodeSnapshotPart(h Header, p SnapshotPart) ([]byte, error) {
+	h.Type = MsgSnapshotPart
+	if len(p.Snap.Entities) > 64 {
+		return nil, ErrBadFieldSize
+	}
+	if p.PartCount < 2 || p.PartIndex >= p.PartCount {
+		return nil, ErrBadFieldSize
+	}
+	return encode(h, func(w *writer) error {
+		writeSnapshotFixed(w, p.Snap)
+		w.u8(p.PartIndex)
+		w.u8(p.PartCount)
+		w.u8(byte(len(p.Snap.Entities)))
+		for _, e := range p.Snap.Entities {
+			writeEntityRecord(w, e)
+		}
+		return nil
+	})
+}
+
+func writeEntityRecord(w *writer, e EntityRecord) {
+	w.u16(e.NetID)
+	w.f32(e.X)
+	w.f32(e.Y)
+	w.f32(e.Z)
+	w.u16(e.Yaw)
+	w.u16(e.Health)
+	w.u8(e.Flags)
+	w.u8(e.Action)
+}
+
+// PartitionEntities splits recs into deterministic MTU-sized chunks of at
+// most MaxSnapshotEntities records each, preserving order (chunk i holds
+// records [i*Max, (i+1)*Max)). It returns nil when the records already fit
+// a single MsgSnapshot — the caller then sends the unsharded form. The
+// returned slices share recs' backing array; treat them as read-only.
+func PartitionEntities(recs []EntityRecord) [][]EntityRecord {
+	if len(recs) <= MaxSnapshotEntities {
+		return nil
+	}
+	n := (len(recs) + MaxSnapshotEntities - 1) / MaxSnapshotEntities
+	out := make([][]EntityRecord, 0, n)
+	for start := 0; start < len(recs); start += MaxSnapshotEntities {
+		end := start + MaxSnapshotEntities
+		if end > len(recs) {
+			end = len(recs)
+		}
+		out = append(out, recs[start:end])
+	}
+	return out
+}
+
+// DecodeSnapshot parses MsgSnapshot.
+func DecodeSnapshot(b []byte) (Header, Snapshot, error) {
+	var s Snapshot
+	h, _, err := decodePayload(Header{Type: MsgSnapshot}, b, func(r *reader) {})
+	if err != nil {
+		return Header{}, Snapshot{}, err
+	}
+	r := &reader{buf: b[HeaderSize:]}
+	readSnapshotFixed(r, &s)
 	count := int(r.u8())
-	if r.err != nil || count > 64 || len(r.buf) != count*20 {
+	if r.err != nil || count > 64 || len(r.buf) != count*EntityRecordBytes {
 		return Header{}, Snapshot{}, ErrTruncated
 	}
 	s.Entities = make([]EntityRecord, count)
 	for i := 0; i < count; i++ {
-		s.Entities[i] = EntityRecord{
-			NetID:  r.u16(),
-			X:      r.f32(),
-			Y:      r.f32(),
-			Z:      r.f32(),
-			Yaw:    r.u16(),
-			Health: r.u16(),
-			Flags:  r.u8(),
-			Action: r.u8(),
-		}
+		s.Entities[i] = readEntityRecord(r)
 	}
 	if r.err != nil {
 		return Header{}, Snapshot{}, r.err
 	}
 	return h, s, nil
+}
+
+// DecodeSnapshotPart parses MsgSnapshotPart.
+func DecodeSnapshotPart(b []byte) (Header, SnapshotPart, error) {
+	var p SnapshotPart
+	h, _, err := decodePayload(Header{Type: MsgSnapshotPart}, b, func(r *reader) {})
+	if err != nil {
+		return Header{}, SnapshotPart{}, err
+	}
+	r := &reader{buf: b[HeaderSize:]}
+	readSnapshotFixed(r, &p.Snap)
+	p.PartIndex = r.u8()
+	p.PartCount = r.u8()
+	count := int(r.u8())
+	if r.err != nil || count > 64 || len(r.buf) != count*EntityRecordBytes {
+		return Header{}, SnapshotPart{}, ErrTruncated
+	}
+	if p.PartCount < 2 || p.PartIndex >= p.PartCount {
+		return Header{}, SnapshotPart{}, ErrBadFieldSize
+	}
+	p.Snap.Entities = make([]EntityRecord, count)
+	for i := 0; i < count; i++ {
+		p.Snap.Entities[i] = readEntityRecord(r)
+	}
+	if r.err != nil {
+		return Header{}, SnapshotPart{}, r.err
+	}
+	return h, p, nil
+}
+
+func readEntityRecord(r *reader) EntityRecord {
+	return EntityRecord{
+		NetID:  r.u16(),
+		X:      r.f32(),
+		Y:      r.f32(),
+		Z:      r.f32(),
+		Yaw:    r.u16(),
+		Health: r.u16(),
+		Flags:  r.u8(),
+		Action: r.u8(),
+	}
 }
 
 // EncodeEvent builds MsgEvent.

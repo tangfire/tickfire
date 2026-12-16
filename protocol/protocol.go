@@ -11,7 +11,13 @@ const Magic uint16 = 0x5A45
 
 // Version is the protocol version carried in every header. Bump on any
 // incompatible layout change; the server rejects other versions.
-const Version uint8 = 1
+//
+// v2 (replication budget): MSG_SNAPSHOT_PART shards a snapshot frame whose
+// entity records exceed one MTU, and EVENT_ACK semantics change from
+// cumulative ("all seq <= n") to per-event ("exactly seq n"). Layouts of
+// the v1 messages are unchanged, but the semantics and the new message type
+// are breaking: a v1 client must not negotiate a v2 zone.
+const Version uint8 = 2
 
 // MaxDatagram is the largest UDP payload the protocol accepts (blueprint: 1200B).
 const MaxDatagram = 1200
@@ -19,19 +25,54 @@ const MaxDatagram = 1200
 // HeaderSize in bytes: magic(2) version(1) type(1) flags(2) session(8) seq(4) ack(4) ackBits(4).
 const HeaderSize = 26
 
+// Snapshot wire budget. A snapshot datagram is HeaderSize plus a fixed
+// block (tick/ack/margin/subs/flags + own state = 57 B) plus a record-count
+// byte plus 20 B per entity record. MsgSnapshotPart inserts its 2 B part
+// meta (index/count) between the fixed block and the count byte, so the
+// per-record budget is the same for both messages:
+//
+//	(MsgSnapshot without records)  = HeaderSize + 57 + 1 = 84 B
+//	MaxSnapshotEntities           = (MaxDatagram - 84) / 20 = 55
+//	(MsgSnapshotPart without recs)= HeaderSize + 57 + 2 + 1 = 86 B -> also 55
+//
+// A future AEAD/tag must subtract its tag size from MaxDatagram before this
+// division (the budget formula is part of the wire contract, see
+// docs/ARCHITECTURE_V1.md §6).
+const (
+	// SnapshotFixedPayload is the shared tick/ack/margin/subs/flags +
+	// own-state block (57 B), written by writeSnapshotFixed.
+	SnapshotFixedPayload = 57
+	// SnapshotFixedBytes is the encoded size of a MsgSnapshot without
+	// entity records: header + fixed payload + count byte (84 B).
+	SnapshotFixedBytes = HeaderSize + SnapshotFixedPayload + 1
+	// EntityRecordBytes is the encoded size of one EntityRecord (20 B).
+	EntityRecordBytes = 20
+	// MaxSnapshotEntities is the largest record count that fits any snapshot
+	// datagram within MaxDatagram (55). Larger sets are sharded into parts.
+	MaxSnapshotEntities = (MaxDatagram - SnapshotFixedBytes) / EntityRecordBytes
+	// SnapshotPartMetaBytes is the part index/count pair after the fixed block.
+	SnapshotPartMetaBytes = 2
+	// SnapshotPartTimeoutTicks is how long the assembler keeps an incomplete
+	// frame before expiring it (3 snapshot intervals at SnapshotInterval=2).
+	SnapshotPartTimeoutTicks uint32 = 6
+	// MaxSnapshotParts bounds PartCount (u8 on the wire: 255).
+	MaxSnapshotParts = 255
+)
+
 // Message types.
 const (
-	MsgAuth       uint8 = 0x01 // Client -> Zone: signed ticket
-	MsgWelcome    uint8 = 0x02 // Zone -> Client: session id, spawn, server tick
-	MsgReject     uint8 = 0x03 // Zone -> Client: auth/join rejection
-	MsgInputBatch uint8 = 0x10 // Client -> Zone: tick-indexed inputs
-	MsgSnapshot   uint8 = 0x11 // Zone -> Client: authoritative state
-	MsgEvent      uint8 = 0x12 // Zone -> Client: reliable-class game event
-	MsgEventAck   uint8 = 0x13 // Client -> Zone: last received event seq
-	MsgReady      uint8 = 0x20 // Client -> Zone: scene loaded, may spawn
-	MsgLeave      uint8 = 0x21 // Client -> Zone: graceful disconnect
-	MsgPing       uint8 = 0x30 // Client -> Zone: RTT probe
-	MsgPong       uint8 = 0x31 // Zone -> Client: RTT reply
+	MsgAuth         uint8 = 0x01 // Client -> Zone: signed ticket
+	MsgWelcome      uint8 = 0x02 // Zone -> Client: session id, spawn, server tick
+	MsgReject       uint8 = 0x03 // Zone -> Client: auth/join rejection
+	MsgInputBatch   uint8 = 0x10 // Client -> Zone: tick-indexed inputs
+	MsgSnapshot     uint8 = 0x11 // Zone -> Client: authoritative state (fits one datagram)
+	MsgEvent        uint8 = 0x12 // Zone -> Client: reliable-class game event
+	MsgEventAck     uint8 = 0x13 // Client -> Zone: ack of exactly one event seq
+	MsgSnapshotPart uint8 = 0x14 // Zone -> Client: one part of a sharded snapshot frame
+	MsgReady        uint8 = 0x20 // Client -> Zone: scene loaded, may spawn
+	MsgLeave        uint8 = 0x21 // Client -> Zone: graceful disconnect
+	MsgPing         uint8 = 0x30 // Client -> Zone: RTT probe
+	MsgPong         uint8 = 0x31 // Zone -> Client: RTT reply
 )
 
 // Header flags.

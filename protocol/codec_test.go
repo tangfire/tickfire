@@ -28,7 +28,7 @@ func TestHeaderGolden(t *testing.T) {
 	}
 	want := []byte{
 		0x45, 0x5A, // magic "EZ"
-		0x01,       // version
+		0x02,       // version (v2: snapshot parts + per-event ack)
 		0x30,       // MsgPing
 		0x01, 0x00, // flags
 		0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, // session LE
