@@ -57,10 +57,11 @@ type Session struct {
 	outSeq        uint32
 	lastClientSeq uint32
 
-	// Event reliability.
+	// Event reliability (per-event acks: an EventAck names exactly one seq,
+	// so there is no cumulative watermark that a reordered ack could push
+	// backwards — see Actor.handleEventAck).
 	nextEventSeq uint32
 	pendingEvts  []pendingEvent
-	lastEventAck uint32
 
 	// Traffic counters (atomic: BytesIn is written by the reader, BytesOut
 	// by the actor; both are read when the actor snapshots per-client stats).

@@ -26,9 +26,16 @@ type Metrics struct {
 	overBudget  uint64 // ticks whose duration exceeded the interval
 
 	snapshotsSent uint64
-	eventsSent    uint64
-	eventsDropped uint64
-	eventsAcked   uint64
+	// snapshotPartsSent counts MsgSnapshotPart datagrams (sharded frames).
+	snapshotPartsSent uint64
+	// snapshotFramesSharded counts frames that needed more than one part.
+	snapshotFramesSharded uint64
+	// snapshotEncodeErrors counts snapshot frames that could not be encoded
+	// at all (never substituted with an empty-entity frame).
+	snapshotEncodeErrors uint64
+	eventsSent           uint64
+	eventsDropped        uint64
+	eventsAcked          uint64
 
 	inputsAccepted         uint64
 	inputsRejected         uint64
@@ -89,7 +96,18 @@ func (m *Metrics) ObserveTick(d time.Duration, lag time.Duration, lagReset bool,
 }
 
 // IncX are small counter helpers.
-func (m *Metrics) IncSnapshots()              { m.add(&m.snapshotsSent) }
+func (m *Metrics) IncSnapshots() { m.add(&m.snapshotsSent) }
+
+// IncSnapshotParts counts one MsgSnapshotPart datagram on the wire.
+func (m *Metrics) IncSnapshotParts() { m.add(&m.snapshotPartsSent) }
+
+// IncSnapshotFramesSharded counts snapshot frames that needed more than one
+// part (records above the single-datagram budget).
+func (m *Metrics) IncSnapshotFramesSharded() { m.add(&m.snapshotFramesSharded) }
+
+// IncSnapshotEncodeErrors counts frames that could not be encoded at all.
+// The actor never substitutes an empty-entity snapshot for them.
+func (m *Metrics) IncSnapshotEncodeErrors()   { m.add(&m.snapshotEncodeErrors) }
 func (m *Metrics) IncEventsSent()             { m.add(&m.eventsSent) }
 func (m *Metrics) AddEventsDropped(n uint64)  { m.addN(&m.eventsDropped, n) }
 func (m *Metrics) IncEventsAcked(n uint64)    { m.addN(&m.eventsAcked, n) }
@@ -162,6 +180,9 @@ type Report struct {
 	TicksOverBudget        uint64
 	Sessions               int
 	SnapshotsSent          uint64
+	SnapshotPartsSent      uint64
+	SnapshotFramesSharded  uint64
+	SnapshotEncodeErrors   uint64
 	EventsSent             uint64
 	EventsDropped          uint64
 	EventsAcked            uint64
@@ -221,7 +242,9 @@ func (m *Metrics) Snapshot(interval time.Duration) Report {
 		LagResets: m.lagResets, MaxLag: m.maxLag, TicksOverBudget: m.overBudget,
 		Sessions:      m.sessions,
 		SnapshotsSent: m.snapshotsSent, EventsSent: m.eventsSent,
-		EventsDropped: m.eventsDropped, EventsAcked: m.eventsAcked,
+		SnapshotPartsSent: m.snapshotPartsSent, SnapshotFramesSharded: m.snapshotFramesSharded,
+		SnapshotEncodeErrors: m.snapshotEncodeErrors,
+		EventsDropped:        m.eventsDropped, EventsAcked: m.eventsAcked,
 		InputsAccepted: m.inputsAccepted, InputsRejected: m.inputsRejected,
 		InputMailboxOverwrites: m.inputMailboxOverwrites,
 		AuthAccepted:           m.authAccepted, AuthRejected: m.authRejected,

@@ -435,30 +435,34 @@ func (a *Actor) handleLeave(id uint64, tick uint32) {
 	}
 }
 
+// handleEventAck processes a per-event acknowledgment: only the named seq
+// is removed from the pending set. The old cumulative reading ("everything
+// <= seq") let an overtaken ack — seq2 arriving before seq1 on UDP — delete
+// the still-unacked seq1, and because retransmits are served from the
+// pending set, seq1 was then lost forever. Per-event acks make delivery
+// order-independent: a late or duplicate ack is a no-op, never a regression.
 func (a *Actor) handleEventAck(msg ControlMessage) {
 	_, ack, err := protocol.DecodeEventAck(msg.Payload)
 	if err != nil {
 		return
 	}
 	s := a.sessions[msg.Header.SessionID]
-	if s == nil || ack.Seq <= s.lastEventAck {
-		return
-	}
-	if ack.Seq > s.nextEventSeq {
-		ack.Seq = s.nextEventSeq
+	if s == nil || ack.Seq == 0 || ack.Seq > s.nextEventSeq {
+		return // no session, or a sequence this session never generated
 	}
 	acked := uint64(0)
 	kept := s.pendingEvts[:0]
 	for _, p := range s.pendingEvts {
-		if p.ev.Seq <= ack.Seq {
+		if p.ev.Seq == ack.Seq {
 			acked++
 			continue
 		}
 		kept = append(kept, p)
 	}
 	s.pendingEvts = kept
-	s.lastEventAck = ack.Seq
-	a.m.IncEventsAcked(acked)
+	if acked > 0 {
+		a.m.IncEventsAcked(acked)
+	}
 }
 
 // removeSession tears a session down and unregisters it everywhere.
@@ -578,6 +582,11 @@ func (a *Actor) fanoutEvents(tick uint32) {
 				continue
 			}
 			s.nextEventSeq++
+			if s.nextEventSeq == 0 {
+				// seq0 means "no ack yet" on the wire; skip it on wrap so
+				// every generated event stays individually ackable.
+				s.nextEventSeq++
+			}
 			ev.Seq = s.nextEventSeq
 			s.pendingEvts = append(s.pendingEvts, pendingEvent{ev: ev, sentTick: tick, sends: 1})
 			a.sendEvent(s, ev)
@@ -682,17 +691,52 @@ func (a *Actor) sendSnapshot(s *Session, tick uint32) {
 		Own:           own,
 		Entities:      a.filterVisible(s.EntityID, a.game.EntityRecords(s.EntityID), tick),
 	}
-	data, err := protocol.EncodeSnapshot(a.header(protocol.MsgSnapshot, s), snap)
-	if err != nil {
-		// Over budget: drop the entities section rather than the whole tick.
-		snap.Entities = nil
-		data, err = protocol.EncodeSnapshot(a.header(protocol.MsgSnapshot, s), snap)
+	if len(snap.Entities) <= protocol.MaxSnapshotEntities {
+		data, err := protocol.EncodeSnapshot(a.header(protocol.MsgSnapshot, s), snap)
 		if err != nil {
+			// An in-budget frame failed to encode: surface the error and send
+			// nothing. Never substitute an empty-entity snapshot — that is the
+			// silent-degradation bug this replaces.
+			a.m.IncSnapshotEncodeErrors()
 			return
 		}
+		if a.sendTo(s, data) == nil {
+			a.m.IncSnapshots()
+		}
+		return
 	}
-	if a.sendTo(s, data) == nil {
+	// Over the single-datagram budget: shard the frame into MsgSnapshotPart
+	// datagrams (wire contract: docs/ARCHITECTURE_V1.md §6/§8). Every part
+	// carries the same tick/own-state, so the client keeps progressing while
+	// the record set completes; dropping records instead would hide entities
+	// with no signal.
+	parts := protocol.PartitionEntities(snap.Entities)
+	if len(parts) == 0 || len(parts) > protocol.MaxSnapshotParts {
+		a.m.IncSnapshotEncodeErrors()
+		return
+	}
+	sent := 0
+	for i, chunk := range parts {
+		part := protocol.SnapshotPart{
+			Snap:      snap,
+			PartIndex: uint8(i),
+			PartCount: uint8(len(parts)),
+		}
+		part.Snap.Entities = chunk
+		data, err := protocol.EncodeSnapshotPart(a.header(protocol.MsgSnapshotPart, s), part)
+		if err != nil {
+			a.m.IncSnapshotEncodeErrors()
+			break
+		}
+		if a.sendTo(s, data) != nil {
+			break // transport failure already counted by IncSendErrors
+		}
+		a.m.IncSnapshotParts()
+		sent++
+	}
+	if sent == len(parts) {
 		a.m.IncSnapshots()
+		a.m.IncSnapshotFramesSharded()
 	}
 }
 
