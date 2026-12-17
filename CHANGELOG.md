@@ -1,5 +1,53 @@
 # Changelog
 
+## v0.4.0 — 2026-12-17 逐事件 ACK 绕回修复与定向入场事件（API 新增，分支 fix/event-ack-wrap）
+
+> **wire 无变更**（仍为协议 DRAFT v2）；新增**可选**公共接口
+> `zone.JoinEvents`，属向后兼容的 API 扩展，按仓库规范以 minor 发布。
+> 既有 `zone.Game` 实现无需任何改动即继续编译、运行。
+
+### 修复（P0，M6-1C §3）
+
+- **uint32 绕回后在途事件的 ACK 不再被拒**：`handleEventAck` 原有
+  `ack.Seq > nextEventSeq` 守卫在绕回后失效——pending=`[4294967295,1]`、
+  `nextEventSeq=1` 时，`ACK(4294967295)` 被判为「本会话从未生成过的序号」
+  直接返回，旧事件留在重传集合里转满 `EventMaxSends` 后被丢弃
+  （隔离测试实测 pending 仍为两条）。现以**当前会话 pending 精确匹配为
+  唯一权威**：只移除被点名的 seq；seq0、未知序号、重复确认、已淘汰序号
+  一律不改变集合与计数。序号的「生成顺序」仍由 `nextEventSeq` 保证，
+  「确认」不再做任何顺序假设。
+
+### 新增：`zone.JoinEvents` 可选能力（M6-1C §1.3）
+
+- 迟加入名册**定向投递**：实现该接口后，actor 在 `Join` 成功后调用
+  `JoinEvents(tick, who, entity)`，返回的事件**只发给加入者**——按该
+  会话自己的序号入 pending，复用原有重传/逐事件 ACK/`EventsSent`/
+  `EventsAcked` 路径，绝不广播给其他会话。
+- 背景：名册事件走 `DrainEvents` 会广播给**所有人**——每次加入把全量
+  旧实体 SPAWN 重发给每个会话（每份都单独重传直到各自被 ack），Eldmark
+  实测55人加入波次产生286452条控制队列丢弃（ACK 被挤掉→重传风暴→
+  tick p50=50ms、快照掉到10Hz）。框架只负责**目标与投递**；名册内容
+  仍是游戏自己的规则（新玩家的 SPAWN 继续走 `DrainEvents` 广播，老玩家
+  恰好看到新人一次）。
+- 三层保证的边界（ARCHITECTURE §8 已写明）：**逐事件 ACK** 保证每个
+  seq 恰好送达一次（与到达顺序无关）；**接收方去重**保证每个业务事件
+  只应用一次；**业务顺序**只由生成顺序（seq 序）保证——到达顺序不保证，
+  需要顺序的接收方按 seq 排序或容忍迟到事件。
+
+### 测试
+
+- `TestEventAckAcrossSeqWrapInFlight`：pending=`[MaxUint32,1]` 在途跨界
+  用例（回绕前旧用例先确认旧序号，覆盖不到此场景）——修复前
+  `pending=[4294967295,1], want [1]` 失败，修复后通过；重复 ack 不双计、
+  未知序号不改集合。
+- `TestJoinEventsTargetedDelivery`：双客户端有线端到端——加入者收齐
+  2条名册+1条广播（seq1..3 连续，名册与广播共用会话序号）；老会话
+  在新人加入后 distinct seq 只 +1（仅广播）；名册未 ack 会按
+  `EventRetransmitTicks` 重传、ack 后停转；`EventsSent/EventsAcked`
+  计数正确。修复前超时失败（名册根本不会投递）。
+- 全量 `go test ./...`（含两个 example、64人复制压测）、`gofmt -l` 空、
+  `go vet ./...` 通过；CI linux `-race` 见 `.github/workflows/ci.yml`。
+
 ## v0.3.0 — 2026-12-16 复制预算与事件 ACK 语义（breaking wire，分支 v1/replication-budget）
 
 > 协议 **DRAFT v2**（`protocol.Version` 1→2）：快照超单包预算时分片发送，

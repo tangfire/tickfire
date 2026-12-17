@@ -102,6 +102,36 @@ Protocol负责版本、长度、类型、序号和typed payload codec。解码�
 - event lane：有界重传 + **逐事件ACK**（EVENT_ACK.Seq 恰好确认该 seq；重复/迟到/未来 seq 的 ack 为 no-op，确认边界永不回退）和event ID去重，适合spawn/despawn/hit/death；客户端必须对每个到达（含重传副本）回 ack，丢失的 ack 由重传+重复ack恢复；
 - control lane：认证、ready、leave、ping、server notice。
 
+事件交付的三层保证（v0.4.0 明确边界）：**逐事件 ACK** 保证每个 seq
+恰好送达一次，与到达顺序无关；**接收方去重**（如 Godot `_seen_event_seqs`）
+保证每个业务事件只应用一次；**业务顺序**只由生成顺序（同会话 seq 递增）
+保证——到达顺序不保证，需要顺序的接收方按 seq 排序或容忍迟到事件
+（SPAWN 迟于它触发的 HIT 时，未知名册目标的 HIT 必须被安全忽略而不是
+破坏状态）。
+
+### 迟加入定向事件（v0.4.0 API 合同，无 wire 变更）
+
+`zone.Game` 之上新增**可选**接口 `zone.JoinEvents`：
+
+```go
+type JoinEvents interface {
+    JoinEvents(tick uint32, who Identity, entity EntityID) []protocol.Event
+}
+```
+
+- actor 在 `Join` 成功、会话进入 InWorld 后调用一次；返回的事件
+  **只投递给该加入者**：按该会话的 `nextEventSeq` 编号、入其
+  `pendingEvts`，复用与广播事件完全相同的重传（`EventRetransmitTicks`/
+  `EventMaxSends`）、逐事件 ACK 与 `EventsSent/EventsAcked` 计数。
+- 游戏仍用 `DrainEvents` 广播「新人加入」类事件（老会话恰好收到一次）；
+  **名册内容不得再走 DrainEvents**——那会把全量旧实体重发给所有会话
+  （每次加入 O(N²) 可靠流量，Eldmark 55人实测286452条控制队列丢弃）。
+- 框架只负责目标与投递；哪些实体属于名册是游戏规则（Eldmark：加入前
+  已存在的全部实体 + 堡垒结构，排除加入者自己的 SPAWN）。
+- 同 Tick 多人加入：每个 READY 各自调用一次、各自定向投递；早于本加入
+  的同 Tick 新人同时出现在「名册」与「广播」里，接收方按
+  （net id, spawn tick）去重——这正是 emitSpawn 携带原始 spawn tick 的原因。
+
 ### 快照预算与分片（v2 wire 合同）
 
 - **预算**：单 datagram ≤ `MaxDatagram`=1200 B。`MsgSnapshot` 固定块

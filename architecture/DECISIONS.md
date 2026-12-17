@@ -84,6 +84,12 @@
 - 局限：每事件一个 ack 包（30 B 级）；不实现 ack 合并/SACK 窗口——
   事件低频（spawn/despawn/hit/death）下不构成带宽问题。
 
+- 补遗（M6-1C，2026-12-17）：「未生成过的 seq 一律 no-op」的实现不能
+  依赖 `ack.Seq > nextEventSeq` 的顺序判断——uint32 绕回后在途的旧 seq
+  （pending=`[4294967295,1]`、`nextEventSeq=1`）会被误拒并转满重传上限
+  后丢弃。**当前会话 pending 精确匹配是唯一权威**（zone/actor.go），
+  回归用例 `TestEventAckAcrossSeqWrapInFlight`。
+
 ## DR-006 快照超预算：帧内确定性分片（2026-12-16，resolved）
 
 - 背景（M6-1B 审计 P0）：`EncodeSnapshot` 单包上限 1200 B（84+20×n →
@@ -108,3 +114,31 @@
   （缺片由下一完整帧收敛 + `MissingParts` 计数，不做片级重传）；
   AEAD/加密未实现（预算公式已预留 tag 扣除位）；per-recipient
   enter/leave 事件通知与大规模多 Zone AOI 未实现。
+
+## DR-007 迟加入名册：定向 JoinEvents 而非广播（2026-12-17，resolved）
+
+- 背景（M6-1C §1.3）：`Game.Join` 里调 `AnnounceExisting` 把「已存在
+  实体的 SPAWN」塞进公共 pending，`fanoutEvents` 广播给**所有**会话——
+  每次加入把全量名册重发给每个人，每份都单独重传直到各自被 ack。A/B/C
+  实测：Carol 加入时 Alice 的 SPAWN 在 A 名下出现第3个不同 seq；Eldmark
+  55人加入波次286452条控制队列丢弃（ACK 被挤掉→重传风暴→tick p50
+  50ms、快照10Hz）。候选：a) 游戏侧自行按接收者过滤（框架无此能力，
+  不可行）；b) 新增可选 `zone.JoinEvents` 接口，actor 定向投递并复用
+  现有可靠路径；c) 扩展 `DrainEvents` 为带目标的签名（改主接口，破坏
+  所有实现）。
+- 决策：**b)** —— 可选接口 `JoinEvents(tick, who, entity)`，Join 成功后
+  调用一次，返回值只投递给加入者；序号、重传、ACK、指标与广播同路径
+  （`enqueueEvent` 单一入口）。
+- 理由：a) 框架没有目标概念，游戏无从表达；c) 破坏性改主接口且把
+  「投递目标」混进本来无状态的 DrainEvents；b) 向后兼容（不实现=旧行为
+  由游戏自己负责）、框架只做「目标与投递」这条通用能力、可独立测试
+  （`TestJoinEventsTargetedDelivery`）。新玩家的 SPAWN 仍走广播——老会话
+  恰好看到新人一次，加入者靠（net id, spawn tick）去重同 Tick 双份。
+- 兼容方案：无 wire 可见变化；`zone.Game` 不变，新能力为独立接口 →
+  SemVer minor（v0.4.0）。
+- 影响面：zone/game.go、zone/actor.go（handleReady + enqueueEvent）、
+  zone/join_events_test.go；Eldmark adapter 实现该接口并删除 Join 内的
+  AnnounceExisting（其 e2e latejoin 测试钉住游戏侧不变量）。
+- 局限：名册仍是全量（无差量/分页）；同 Tick 早于本加入的新人可能同时
+  经名册与广播到达（接收方去重，emitSpawn 携带原始 spawn tick 即为此）；
+  per-recipient AOI enter/leave 事件仍未实现。

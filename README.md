@@ -41,6 +41,7 @@ go test -run TestMinimalZoneImpaired -v ./examples/minimal-zone/   # 80ms RTT ±
 go test -run TestProjectileDuelOverUDP -v ./examples/projectile-arena/   # 第三个玩法：投射物对战
 go test -run TestLoadTickRates -v ./examples/minimal-zone/   # 30/60Hz 压测（JSON 落 test-results/load/）
 go test -run TestLoadReplication64 -v ./examples/minimal-zone/   # 64人复制压测：每帧63记录→2分片、assembler 完整性与逐客户端分布
+go test -run 'TestEventAck|TestJoinEvents' -v ./zone/            # 逐事件ACK（含绕回在途）+ 迟加入定向投递
 ```
 
 ## 运行示例
@@ -66,7 +67,7 @@ go run ./examples/projectile-arena -addr 127.0.0.1:24705 -zone arena
 | `zone.Manager` | 多 Zone 注册表：`StartZone/Zone/ZoneIDs/StopZone/StopAll/DrainZone`；graceful drain 拒新 join、超时强停 |
 | `zone.VisibilityPolicy` | 快照可见性钩子：默认 `AllVisible`；`GridAOI`（aoi.go）为方格 AOI——游戏侧注入 `PositionProvider` 提供坐标（DR-004），进入/离开与 spawn/despawn 跟随 provider，无跨 tick 缓存 |
 | `zone.hooks` | `PersistenceHook`（会话起止通知，接在 actor 上）、`ZoneAllocator`/`StaticAllocator`（控制面分配接缝，v1 不进 actor 调用链，见 architecture/DECISIONS.md DR-003） |
-| `zone.Game` | 游戏适配接口（Join/Leave/Step/DrainEvents/OwnState/EntityRecords）；`zone.AdmissionVerifier`（原 TicketVerifier，弃用别名保留至 v1.0）为进区验签接口 |
+| `zone.Game` | 游戏适配接口（Join/Leave/Step/DrainEvents/OwnState/EntityRecords）；可选 `zone.JoinEvents`（v0.4.0）：迟加入名册**定向投递**给加入者，复用同一序号/重传/ACK 路径，避免全量名册广播的 O(N²) 重发；`zone.AdmissionVerifier`（原 TicketVerifier，弃用别名保留至 v1.0）为进区验签接口 |
 | `testkit/netsim` | 传输扰动包装器：可复现的延迟（RTT/2 ± 抖动）、丢包、重复（固定种子），双方向计数供测试断言 |
 | `examples/minimal-zone` | 第二个使用者：移动圆点 + 双客户端 UDP 验收（含扰动链路）+ 30/60Hz 压测 |
 | `examples/projectile-arena` | 第三个使用者：服务器权威投射物竞技场，单元测试 + 双 bot UDP 对战验收 |
