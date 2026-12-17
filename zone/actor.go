@@ -424,6 +424,15 @@ func (a *Actor) handleReady(id uint64, tick uint32) {
 	s.State = StateInWorld
 	s.ReadyTick = tick
 	a.pendingForce[s.ID] = true
+	// Optional late-join roster: delivered to this session only, through
+	// the same sequencing/retransmission path as broadcast events (the
+	// game must NOT also queue these bodies via DrainEvents — that would
+	// broadcast them to everyone again).
+	if je, ok := a.game.(JoinEvents); ok {
+		for _, ev := range je.JoinEvents(tick, s.Identity, entity) {
+			a.enqueueEvent(s, ev, tick)
+		}
+	}
 	if a.cfg.Persistence != nil {
 		a.cfg.Persistence.OnSessionStart(s.Identity, entity, tick)
 	}
@@ -447,9 +456,15 @@ func (a *Actor) handleEventAck(msg ControlMessage) {
 		return
 	}
 	s := a.sessions[msg.Header.SessionID]
-	if s == nil || ack.Seq == 0 || ack.Seq > s.nextEventSeq {
-		return // no session, or a sequence this session never generated
+	if s == nil || ack.Seq == 0 {
+		return // no session; seq0 means "no ack yet" on the wire
 	}
+	// Exact pending match is the only authority: sequence numbers wrap, so
+	// any ordering check against nextEventSeq wrongly rejects an old
+	// in-flight seq after the wrap (pending=[MaxUint32,1] with
+	// nextEventSeq=1 rejected ACK(MaxUint32) and left the event rotating
+	// until it dropped). Unknown, duplicate and already-evicted seqs match
+	// nothing — counters stay unchanged, per the per-event ACK contract.
 	acked := uint64(0)
 	kept := s.pendingEvts[:0]
 	for _, p := range s.pendingEvts {
@@ -581,17 +596,25 @@ func (a *Actor) fanoutEvents(tick uint32) {
 			if ev.Kind == protocol.EventDespawn && ev.Target == uint16(s.EntityID) {
 				continue
 			}
-			s.nextEventSeq++
-			if s.nextEventSeq == 0 {
-				// seq0 means "no ack yet" on the wire; skip it on wrap so
-				// every generated event stays individually ackable.
-				s.nextEventSeq++
-			}
-			ev.Seq = s.nextEventSeq
-			s.pendingEvts = append(s.pendingEvts, pendingEvent{ev: ev, sentTick: tick, sends: 1})
-			a.sendEvent(s, ev)
+			a.enqueueEvent(s, ev, tick)
 		}
 	}
+}
+
+// enqueueEvent assigns the session's next sequence, records the event for
+// reliable delivery and sends the first copy. Broadcast fanout and the
+// optional JoinEvents roster share this path so sequencing, retransmission
+// and metrics behave identically for both.
+func (a *Actor) enqueueEvent(s *Session, ev protocol.Event, tick uint32) {
+	s.nextEventSeq++
+	if s.nextEventSeq == 0 {
+		// seq0 means "no ack yet" on the wire; skip it on wrap so
+		// every generated event stays individually ackable.
+		s.nextEventSeq++
+	}
+	ev.Seq = s.nextEventSeq
+	s.pendingEvts = append(s.pendingEvts, pendingEvent{ev: ev, sentTick: tick, sends: 1})
+	a.sendEvent(s, ev)
 }
 
 func (a *Actor) sendEvent(s *Session, ev protocol.Event) {

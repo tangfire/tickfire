@@ -64,3 +64,29 @@ type Game interface {
 	// EntityRecords lists the other entities the recipient can see.
 	EntityRecords(entity EntityID) []protocol.EntityRecord
 }
+
+// JoinEvents is an OPTIONAL capability for games that keep a late-join
+// roster: the bodies a newcomer must learn about that existing sessions
+// already know. Without it, a game that queues roster events through
+// DrainEvents broadcasts them to EVERY session, so each join re-sends the
+// whole roster to everyone (O(N²) reliable traffic per join wave, each
+// copy on the retransmit rotation until individually acked).
+//
+// When the game implements this interface, the actor calls it right after a
+// successful Join for that READY and delivers the returned events ONLY to
+// the joining session: each event is assigned that session's next sequence
+// and joins its pending set, so retransmission, per-event ACK, drop bounds
+// and the EventsSent/EventsAcked metrics work exactly like broadcast
+// events — no other session receives them. The game keeps emitting
+// newcomer spawns through DrainEvents so existing sessions learn about
+// arrivals exactly once.
+//
+// The framework only handles targeting and delivery; what belongs in the
+// roster is entirely the game's rule.
+type JoinEvents interface {
+	// JoinEvents returns the events for the joining session only, called
+	// immediately after Game.Join with the same identity plus the entity
+	// Join created. Event.Seq is left at 0; the actor assigns it. The
+	// result is never broadcast to other sessions.
+	JoinEvents(tick uint32, who Identity, entity EntityID) []protocol.Event
+}

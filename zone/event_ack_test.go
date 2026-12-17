@@ -185,3 +185,48 @@ func TestEventAckLossRetransmitsUntilAcked(t *testing.T) {
 		t.Fatal("DrainEvents never ran")
 	}
 }
+
+// TestEventAckAcrossSeqWrapInFlight is the M6-1C §3 repro: an event
+// generated just before the uint32 wrap is still in flight when the
+// generator has already wrapped and emitted seq1 — pending is then
+// [MaxUint32,1] with nextEventSeq=1. The old `ack.Seq > nextEventSeq`
+// guard rejected ACK(MaxUint32) ("a sequence this session never
+// generated") and the event rotated on the retransmit path until it
+// dropped; exact pending matching must remove exactly the named seq.
+func TestEventAckAcrossSeqWrapInFlight(t *testing.T) {
+	actor, _, _ := newAckHarness(t)
+	s := &Session{ID: 9, State: StateInWorld, EntityID: 9, nextEventSeq: 1}
+	s.pendingEvts = []pendingEvent{
+		{ev: protocol.Event{Seq: math.MaxUint32, Kind: protocol.EventSpawn, Target: 5}, sentTick: 1, sends: 3},
+		{ev: protocol.Event{Seq: 1, Kind: protocol.EventSpawn, Target: 6}, sentTick: 2, sends: 1},
+	}
+	actor.sessions[9] = s
+
+	// The pre-wrap event's ack finally lands after the wrap.
+	injectEventAck(actor, 9, math.MaxUint32)
+	if got := pendingSeqs(s); len(got) != 1 || got[0] != 1 {
+		t.Fatalf("pending = %v, want [1] (wrapped in-flight seq must be removable)", got)
+	}
+	rep := actor.Metrics().Snapshot(16 * time.Millisecond)
+	if rep.EventsAcked != 1 {
+		t.Fatalf("EventsAcked = %d, want 1", rep.EventsAcked)
+	}
+	// The post-wrap seq acks normally; a duplicate stays a counter no-op.
+	injectEventAck(actor, 9, 1)
+	injectEventAck(actor, 9, 1)
+	if got := pendingSeqs(s); len(got) != 0 {
+		t.Fatalf("pending = %v after ack(1) twice", got)
+	}
+	rep = actor.Metrics().Snapshot(16 * time.Millisecond)
+	if rep.EventsAcked != 2 {
+		t.Fatalf("EventsAcked = %d, want 2 (duplicate ack must not double-count)", rep.EventsAcked)
+	}
+	// An unknown seq still changes nothing (exact-match contract).
+	s.pendingEvts = []pendingEvent{
+		{ev: protocol.Event{Seq: 7, Kind: protocol.EventHit}, sentTick: 1, sends: 1},
+	}
+	injectEventAck(actor, 9, 42)
+	if got := pendingSeqs(s); len(got) != 1 || got[0] != 7 {
+		t.Fatalf("pending = %v, want [7] after unknown ack(42)", got)
+	}
+}
