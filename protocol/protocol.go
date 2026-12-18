@@ -97,6 +97,9 @@ const (
 	RejectFull        uint8 = 7
 	RejectProtocolErr uint8 = 8
 	RejectRateLimit   uint8 = 9
+	// RejectRealm refuses a ticket whose realm this zone does not admit
+	// (additive in v3; the payload is a single byte, no layout change).
+	RejectRealm uint8 = 10
 )
 
 // Input record size: tick(4) moveX(1) moveY(1) yaw(2) pitch(2) buttons(2).

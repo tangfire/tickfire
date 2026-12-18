@@ -19,6 +19,8 @@
   与 v2 完全一致，其余事件字节零变化。
 - **`protocol.Version` 2→3**：header 版本字节与 `TestHeaderGolden`
   同步为 0x03；解码按 `Version` 拒绝不匹配方，`SimVersion` 不变。
+- **`RejectRealm = 10`**（additive）：票据阵营不被本 Zone 接纳时的
+  明确拒绝码（负载单字节、无布局变化；eldmark 验证器映射使用）。
 
 ### 决策与证据
 
