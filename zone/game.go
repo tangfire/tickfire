@@ -21,12 +21,23 @@ type RewindParams struct {
 	TypicalLead int32
 }
 
+// MaxIdentityAppData bounds the optional verified app-data a verifier may
+// attach to an Identity (M6-2A §1.6): the framework transports it untouched
+// and interprets nothing, but caps its size so a runaway verifier cannot
+// inflate a session's identity without limit. Over the cap the auth is
+// rejected (RejectBadTicket).
+const MaxIdentityAppData = 512
+
 // Identity is the verified join identity produced by the admission verifier.
+// AppData is an optional, length-bounded, read-only blob the GAME interprets
+// (the slice carries its verified realm there); the framework only forwards
+// it from the verifier through the session to game.Join.
 type Identity struct {
 	UserID        string
 	CharacterID   string
 	CharacterName string
 	ZoneID        string
+	AppData       []byte
 }
 
 // AdmissionVerifier validates a join request (contract section 7). On

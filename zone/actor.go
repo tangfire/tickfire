@@ -341,6 +341,13 @@ func (a *Actor) handleAuth(msg ControlMessage, tick uint32) {
 		a.sendReject(msg.From, rejectCode, err.Error())
 		return
 	}
+	// Bounded verified app-data (M6-2A §1.6): optional and game-interpreted,
+	// but the framework caps its size before a session exists.
+	if len(who.AppData) > MaxIdentityAppData {
+		a.m.IncAuthRejected()
+		a.sendReject(msg.From, protocol.RejectBadTicket, "identity app data too large")
+		return
+	}
 	// Single session per character: a new join evicts the old one.
 	if oldID, ok := a.byCharacter[who.CharacterID]; ok {
 		if old := a.sessions[oldID]; old != nil {

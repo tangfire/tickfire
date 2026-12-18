@@ -142,6 +142,11 @@ type Event struct {
 	X, Y, Z   float32
 	Yaw       float32
 	MaxHealth uint16
+	// Realm is the game-defined faction of the spawned body (0 = unset);
+	// Flags carries SpawnFlag* bits. Only the EventSpawn branch encodes
+	// them (v3, M6-2A §1.6) — every other kind's bytes are unchanged.
+	Realm uint8
+	Flags uint8
 	// DESPAWN
 	Reason uint8
 }
@@ -707,6 +712,8 @@ func EncodeEvent(h Header, e Event) ([]byte, error) {
 			w.f32(e.Z)
 			w.f32(e.Yaw)
 			w.u16(e.MaxHealth)
+			w.u8(e.Realm)
+			w.u8(e.Flags)
 		case EventDespawn:
 			w.u16(e.Target)
 			w.u8(e.Reason)
@@ -749,6 +756,8 @@ func DecodeEvent(b []byte) (Header, Event, error) {
 		e.Z = r.f32()
 		e.Yaw = r.f32()
 		e.MaxHealth = r.u16()
+		e.Realm = r.u8()
+		e.Flags = r.u8()
 	case EventDespawn:
 		e.Target = r.u16()
 		e.Reason = r.u8()

@@ -28,7 +28,7 @@ func TestHeaderGolden(t *testing.T) {
 	}
 	want := []byte{
 		0x45, 0x5A, // magic "EZ"
-		0x02,       // version (v2: snapshot parts + per-event ack)
+		0x03,       // version (v3: SPAWN event carries realm + self flags)
 		0x30,       // MsgPing
 		0x01, 0x00, // flags
 		0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, // session LE
@@ -337,5 +337,67 @@ func TestSequenceWraparoundRoundTrip(t *testing.T) {
 	}
 	if decP.ServerTick != max {
 		t.Fatalf("pong wrap mismatch: %+v", decP)
+	}
+}
+
+// TestSpawnEventCarriesRealmAndSelfFlag pins the M6-2A §1.6 spawn fields:
+// the realm of the spawned body and the "this is your own entity" marker,
+// so the client stops guessing identity from display names. Only the
+// EventSpawn branch carries them (the encoder is kind-conditional), so every
+// other event's bytes stay exactly as they were in v2.
+func TestSpawnEventCarriesRealmAndSelfFlag(t *testing.T) {
+	spawn := Event{
+		Seq: 8, Tick: 10, Kind: EventSpawn, Target: 3, Name: "Ana",
+		X: 1, Y: 2, Z: 3, Yaw: 0.5, MaxHealth: 100,
+		Realm: 2, Flags: SpawnFlagSelf,
+	}
+	b, err := EncodeEvent(sampleHeader(MsgEvent), spawn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, dec, err := DecodeEvent(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec.Realm != 2 {
+		t.Fatalf("spawn realm = %d, want 2", dec.Realm)
+	}
+	if dec.Flags&SpawnFlagSelf == 0 {
+		t.Fatalf("spawn flags = %#x, want self bit set", dec.Flags)
+	}
+	if dec.Name != "Ana" || dec.MaxHealth != 100 || dec.Target != 3 {
+		t.Fatalf("spawn fields drifted: %+v", dec)
+	}
+
+	// Byte budget (M6-2A §1.6): the SPAWN payload is header(26) + seq(4)
+	// + tick(4) + kind(1) + target(2) + name(2+3, u16 length prefix) +
+	// pos/yaw(16) + maxHealth(2) + realm(1) + flags(1) = 62 bytes for this
+	// sample; the two new fields are exactly the trailing2 bytes.
+	const spawnSize = 26 + 4 + 4 + 1 + 2 + 5 + 16 + 2 + 2
+	if len(b) != spawnSize {
+		t.Fatalf("spawn wire = %d bytes, want %d (hex %x)", len(b), spawnSize, b)
+	}
+	// A non-spawn event keeps its v2 size: kind-conditional encoding means
+	// only SPAWN grew. HIT = header(26) + seq(4) + tick(4) + kind(1) +
+	// attacker(2) + target(2) + amount(2) + damageType(1) + hitFlags(1) +
+	// attackID(4) = 47 bytes.
+	hit := Event{Seq: 1, Tick: 2, Kind: EventHit, Attacker: 1, Target: 2,
+		Amount: 90, AttackID: 7}
+	const hitSize = 26 + 4 + 4 + 1 + 2 + 2 + 2 + 1 + 1 + 4
+	hitBytes, err := EncodeEvent(sampleHeader(MsgEvent), hit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hitBytes) != hitSize {
+		t.Fatalf("hit wire = %d bytes, want %d (v2 layout unchanged)", len(hitBytes), hitSize)
+	}
+	// A v2 HIT wire image (no realm/flags existed) must still decode to the
+	// same values: non-spawn layouts are unchanged across the version bump.
+	_, decHit, err := DecodeEvent(hitBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decHit.Amount != 90 || decHit.AttackID != 7 {
+		t.Fatalf("hit layout changed: %+v", decHit)
 	}
 }

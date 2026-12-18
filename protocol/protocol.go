@@ -17,7 +17,13 @@ const Magic uint16 = 0x5A45
 // cumulative ("all seq <= n") to per-event ("exactly seq n"). Layouts of
 // the v1 messages are unchanged, but the semantics and the new message type
 // are breaking: a v1 client must not negotiate a v2 zone.
-const Version uint8 = 2
+//
+// v3 (identity): the EVENT SPAWN payload carries the body's realm and a
+// flags byte (bit0 = the recipient's own entity), so clients stop inferring
+// identity from display names (M6-2A §1.6). Non-spawn event layouts are
+// byte-identical to v2; a v2 client would misparse SPAWN and must not
+// negotiate a v3 zone.
+const Version uint8 = 3
 
 // MaxDatagram is the largest UDP payload the protocol accepts (blueprint: 1200B).
 const MaxDatagram = 1200
@@ -149,6 +155,13 @@ const (
 const (
 	DespawnLeave uint8 = 0
 	DespawnKick  uint8 = 1
+)
+
+// SPAWN event flags (Event.Flags); the rest is reserved and sent as0.
+const (
+	// SpawnFlagSelf marks the recipient's own entity: the client must not
+	// infer "mine" from display-name equality (M6-2A §1.6).
+	SpawnFlagSelf uint8 = 1 << 0
 )
 
 // SimVersion identifies the server simulation ruleset sent in WELCOME; the

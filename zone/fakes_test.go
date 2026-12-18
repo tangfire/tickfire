@@ -93,6 +93,9 @@ type fakeGame struct {
 	// records, when non-nil, replaces the default single-candidate record
 	// list (set before Start; read under mu by the actor goroutine).
 	records []protocol.EntityRecord
+	// lastJoin is the identity the most recent Join received (M6-2A §1.6:
+	// proving verified app-data reaches the game untouched).
+	lastJoin Identity
 }
 
 func newFakeGame(l *orderLog) *fakeGame {
@@ -111,6 +114,7 @@ func (g *fakeGame) Join(tick uint32, who Identity) (EntityID, bool) {
 	defer g.mu.Unlock()
 	g.joinCalls++
 	g.joinTick = tick
+	g.lastJoin = who
 	g.emitNext = true // arm the synthetic event now that a session exists
 	id := g.nextID
 	g.nextID++
