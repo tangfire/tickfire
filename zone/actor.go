@@ -613,6 +613,14 @@ func (a *Actor) fanoutEvents(tick uint32) {
 // optional JoinEvents roster share this path so sequencing, retransmission
 // and metrics behave identically for both.
 func (a *Actor) enqueueEvent(s *Session, ev protocol.Event, tick uint32) {
+	// The recipient's own entity: mark its SPAWN so the client can tell
+	// "mine" from "another player's" without guessing from display names
+	// (M6-2A §1.6). Generic self marker — the framework knows the session's
+	// entity; the game only broadcasts bodies and never sees recipients.
+	// Each session gets its own copy, so the flag cannot leak to others.
+	if ev.Kind == protocol.EventSpawn && ev.Target == uint16(s.EntityID) {
+		ev.Flags |= protocol.SpawnFlagSelf
+	}
 	s.nextEventSeq++
 	if s.nextEventSeq == 0 {
 		// seq0 means "no ack yet" on the wire; skip it on wrap so

@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.5.1 — 2026-12-18 SPAWN 自标志逐会话标记（wire 语义补齐，分支 v1/identity-appdata）
+
+> v0.5.0 只加了字段；本补丁让**框架在逐会话入队时**给"收件人自己的
+> SPAWN"打上 `SpawnFlagSelf`（`enqueueEvent`：`ev.Target == s.EntityID`）。
+> 广播游戏只产出身体、看不见收件人，会话实体只有框架知道——通用自标志、
+> 零 Eldmark 规则。**wire 布局与 v0.5.0 相同**（flag 位从不置到置位），
+> 版本仍为3；v0.5.0 客户端收到的只是"没有自标志"的旧行为。
+
+### 修复/新增（M6-2A §1.6）
+
+- **`SpawnFlagSelf` 实际置位**：`enqueueEvent` 对 `Kind=EventSpawn &&
+  Target==s.EntityID` 的逐会话副本 `Flags |= SpawnFlagSelf`（pending
+  重传沿用同一副本）。红灯证据
+  `eldmark-online/test-results/m6-2a/spawn_self_flag_red.txt`
+  （v0.5.0：`own spawn flags =0x0`）；绿灯
+  `TestSpawnFlagSelfMarksTheRecipientsOwnSpawn`：两会话各自的副本，
+  只有拥有者带自标志、对方不带。
+
 ## v0.5.0 — 2026-12-18 身份应用数据与 SPAWN 阵营/本人标志（breaking wire，分支 v1/identity-appdata）
 
 > **wire 升级 DRAFT v2→v3**；新增**可选** `zone.Identity.AppData`
