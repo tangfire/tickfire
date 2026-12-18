@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.5.0 — 2026-12-18 身份应用数据与 SPAWN 阵营/本人标志（breaking wire，分支 v1/identity-appdata）
+
+> **wire 升级 DRAFT v2→v3**；新增**可选** `zone.Identity.AppData`
+> （进程内字段，框架不解释内容，上限512B）。既有 `zone.Game` 实现零改动
+> 即可编译运行（AppData/SPAWN 新字段均为零值发送）；**v2 客户端会被 v3
+> Zone 拒绝**——同仓双侧同步升级，无已部署外部客户端（M6-2A §1.6 决策）。
+
+### 新增（eldmark 身份链的三个框架缺口，红→绿）
+
+- **`zone.Identity.AppData []byte`**：验证器已核实的额外数据从 verifier
+  直通 `game.Join`——框架只搬运、零解释（切片把票据里的阵营放在这里）。
+  `zone.MaxIdentityAppData =512`：超限在 AUTH 阶段以 `RejectBadTicket`
+  拒绝（隔离测试：0 会话、`AuthRejected=1`、明确 reject 上线）。
+- **SPAWN 事件新增 `Realm uint8` + `Flags uint8`**（`SpawnFlagSelf`
+  bit0 = 本人实体）：客户端不再按显示名猜"哪条 SPAWN 是我"。**仅
+  EventSpawn 分支编码**：实测 spawn wire 62B（新字段恰 +2B）、HIT 47B
+  与 v2 完全一致，其余事件字节零变化。
+- **`protocol.Version` 2→3**：header 版本字节与 `TestHeaderGolden`
+  同步为 0x03；解码按 `Version` 拒绝不匹配方，`SimVersion` 不变。
+
+### 决策与证据
+
+- 本人阵营到达客户端**不改 Welcome**：客户端在收到自身 SPAWN
+  （SpawnFlagSelf）时回填 `welcome.realm`（DR-008）——wire 增量只有
+  SPAWN 的 2 字节；快照记录布局零变化，M6-1C 的1186/1452B 预算断言不受影响。
+- 红灯证明（对 v0.4.0 `82e6ad7` 编译失败）与绿灯测试：
+  `TestVerifiedAppDataReachesGameJoin`、`TestIdentityAppDataOverLimitIsRejected`、
+  `TestSpawnEventCarriesRealmAndSelfFlag`（含字节预算）、`TestHeaderGolden`。
+
 ## v0.4.0 — 2026-12-17 逐事件 ACK 绕回修复与定向入场事件（API 新增，分支 fix/event-ack-wrap）
 
 > **wire 无变更**（仍为协议 DRAFT v2）；新增**可选**公共接口

@@ -209,6 +209,24 @@ go test -race -count=1 ./... # 本机无 C toolchain（CGO 不可用）→ 由 C
   黄金向量换 v2）在 eldmark 仓库 m6 分支进行。
 - §3 状态：P0 两项本阶段关闭；其余开放项见 §3 与各阶段记录。
 
+## 0g. 身份链框架缺口记录（2026-12-18，分支 v1/identity-appdata，tag v0.5.0）
+
+来源：M6-2A §1.6（eldmark `architecture/SOCIAL_MIGRATION.md` §5）。三个缺口
+先以测试证明——对 v0.4.0（`82e6ad7`）**编译失败**，证据
+`eldmark-online/test-results/m6-2a/tickfire_gap_red.txt`
+（`unknown field AppData` / `unknown field Realm` / `undefined: SpawnFlagSelf`）
+——再实现：
+
+| 缺口 | 红（证明） | 实现 | 绿（测试） |
+|---|---|---|---|
+| 验证器的已验数据到不了 `game.Join` | `TestVerifiedAppDataReachesGameJoin` 无法编译（Identity 无处安放） | `Identity.AppData []byte` + `MaxIdentityAppData=512` + AUTH 超限 `RejectBadTicket` | auth→ready→Join 收到 `[2]`；超限=0会话/`AuthRejected=1`/明确 reject |
+| SPAWN 事件无阵营与本人标志（客户端按显示名猜本人） | `TestSpawnEventCarriesRealmAndSelfFlag` 无法编译 | `Event.Realm/Flags` **仅 EventSpawn 分支**（+2B），`SpawnFlagSelf` | 往返 + 字节预算（spawn 62B、HIT 47B 与 v2 一致） |
+| wire 版本需随布局升位 | — | `protocol.Version` 2→3，header 黄金 0x03 | `TestHeaderGolden` 绿；不匹配方按 `Version` 拒绝 |
+
+**明确不改**：`Welcome` 不携带阵营（DR-008：客户端在自身 SPAWN 到达时回填
+`welcome.realm`，wire 增量最小）；快照记录布局零变化（M6-1C 的1186/1452B
+预算断言继续有效）；`SimVersion` 不变。
+
 ## 1. 逐项审计
 
 ### 1.1 Zone/transport 生命周期与组件边界（合同 §2、§3）

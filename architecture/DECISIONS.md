@@ -142,3 +142,26 @@
 - 局限：名册仍是全量（无差量/分页）；同 Tick 早于本加入的新人可能同时
   经名册与广播到达（接收方去重，emitSpawn 携带原始 spawn tick 即为此）；
   per-recipient AOI enter/leave 事件仍未实现。
+
+
+## DR-008 本人阵营与身份标志的传递路径（2026-12-18，resolved）
+
+- 背景（M6-2A §1.6/§4）：切片需要 (a) 验证器核实的阵营到达 `game.Join`
+  （建实体的 side），(b) 客户端拿到本人与远端的真实阵营并区分"哪条
+  SPAWN 是我"。候选：1) Welcome 携带阵营——框架在 AUTH 后构建 Welcome，
+  要么让框架解释游戏语义、要么给 Identity 再加标量字段，且 Welcome 早于
+  实体创建、拿不到游戏侧确认值；2) `Identity.AppData` 字节直通 Join +
+  SPAWN 事件字段，客户端在**自身** SPAWN 到达时回填 `welcome.realm`；
+  3) 游戏侧旁路（verifier→adapter 私有 map）——生命周期（拒绝/超时/
+  重连）要游戏自己清理。
+- 决策：**2)**。AppData（≤512B，框架只搬运）解决 Join 路径；
+  `Event.Realm/Flags` 解决出生数据路径；`welcome.realm` 由客户端收到
+  自身 SPAWN（`SpawnFlagSelf`）时回填——原版 `zone_sessions.gd:230` 也是
+  把 realm 放进 welcome，本切片来源改为 Zone 确认的 SPAWN，语义等价且
+  同时拿到远端阵营。wire 升 v3。
+- 理由：1) 框架要解释游戏语义（或新增标量字段），时序上也拿不到确认值；
+  3) 旁路状态无框架生命周期保证。2) 的两个载体都是"验证器已核实的数据"，
+  框架零解释，字节预算已量化（SPAWN +2B，HIT 等非 SPAWN 事件零变化）。
+- 代价：wire v3（同仓双侧同步升级、无外部旧客户端）；客户端要等自身
+  SPAWN 才有 `welcome.realm`——现存消费点（门位预测、友伤预测、bot 视野）
+  全部在 spawn 之后，回填时序安全（M6-2A 阶段一验收覆盖）。

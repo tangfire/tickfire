@@ -128,11 +128,12 @@ go run ./examples/projectile-arena -addr 127.0.0.1:24705 -zone arena
 
 ## 协议与安全边界
 
-- **wire 协议**：26 字节小端 header + 类型化 payload，**DRAFT v2**
-  （v2 = 快照分片 `MSG_SNAPSHOT_PART` + 逐事件 `EVENT_ACK`；v1 消息布局
-  不变，握手按 `Version` 拒绝不匹配方）。黄金向量由 Go
-  （`protocol/codec_test.go`，含 u32 序号绕回与 v2 版本字节）与 Godot
-  客户端测试双端锁定（Godot 侧随 eldmark 仓库升级到 v2）。最大 datagram
+- **wire 协议**：26 字节小端 header + 类型化 payload，**DRAFT v3**
+  （v2 = 快照分片 `MSG_SNAPSHOT_PART` + 逐事件 `EVENT_ACK`；v3 = SPAWN
+  事件携带 `Realm`/`Flags`（bit0=本人），仅该分支 +2B；v1/v2 消息布局
+  除 SPAWN 外不变，握手按 `Version` 拒绝不匹配方）。黄金向量由 Go
+  （`protocol/codec_test.go`，含 u32 序号绕回与 v3 版本字节）与 Godot
+  客户端测试双端锁定（Godot 侧随 eldmark 仓库升级到 v3）。最大 datagram
   1200 B，快照预算 `84 + 20×n`：**单帧 ≤55 条实体记录，超出按记录原序
   切分为 `MSG_SNAPSHOT_PART`**（同 tick/own-state，合同
   `docs/ARCHITECTURE_V1.md` §6），解码拒绝错误长度/未知类型/截断/超限输入。
